@@ -1,0 +1,17 @@
+{
+  "name": "au-compass-local-server",
+  "version": "1.0.0",
+  "description": "Zero-cloud-credit local AU Compass backend, crawler, hybrid retrieval, guardrails, and benchmark runner (Node 22 + TypeScript).",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "tsc && node dist/server.js",
+    "test": "tsc && node --test dist/tests/*.test.js",
+    "eval": "tsc && node dist/runEval.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3"
+  }
+}

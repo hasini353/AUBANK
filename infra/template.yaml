@@ -1,0 +1,289 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AU Compass — Serverless, budget-safe AWS architecture for AUreka 2026 (ap-south-1).
+  Strictly avoids NAT Gateways, OpenSearch Serverless, EKS, SageMaker endpoints, and Load Balancers.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  OwnerName:
+    Type: String
+    Default: Dandu-Yaswanth-Kumar
+  ProjectName:
+    Type: String
+    Default: AU-Compass
+  LlmProvider:
+    Type: String
+    Default: bedrock
+    AllowedValues: [local_grounded, bedrock, openai]
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-5-sonnet-20240620-v1:0
+  MaxOutputTokens:
+    Type: Number
+    Default: 512
+  AdminTokenParamName:
+    Type: String
+    Default: /au-compass/admin-token
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 15
+    MemorySize: 512
+    Tracing: Active
+    Tags:
+      Owner: !Ref OwnerName
+      Project: !Ref ProjectName
+      Environment: !Ref EnvironmentName
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # 1. Private Versioned Canonical Knowledge & Hybrid Index Bucket
+  # ---------------------------------------------------------------------------
+  CanonicalKnowledgeBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'au-compass-knowledge-${EnvironmentName}-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: Owner
+          Value: !Ref OwnerName
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ---------------------------------------------------------------------------
+  # 2. On-Demand DynamoDB Tables (Zero Idle Cost + Native TTL)
+  # ---------------------------------------------------------------------------
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'au-compass-sessions-${EnvironmentName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: conversation_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: conversation_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Owner
+          Value: !Ref OwnerName
+        - Key: Project
+          Value: !Ref ProjectName
+
+  CrawlJobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'au-compass-crawl-jobs-${EnvironmentName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: job_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: job_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: Owner
+          Value: !Ref OwnerName
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ---------------------------------------------------------------------------
+  # 3. Asynchronous Ingestion Queue + DLQ
+  # ---------------------------------------------------------------------------
+  CrawlDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'au-compass-crawl-dlq-${EnvironmentName}'
+      MessageRetentionPeriod: 345600
+      Tags:
+        - Key: Owner
+          Value: !Ref OwnerName
+        - Key: Project
+          Value: !Ref ProjectName
+
+  CrawlQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'au-compass-crawl-queue-${EnvironmentName}'
+      VisibilityTimeout: 120
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt CrawlDeadLetterQueue.Arn
+        maxReceiveCount: 3
+      Tags:
+        - Key: Owner
+          Value: !Ref OwnerName
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ---------------------------------------------------------------------------
+  # 4. API Gateway HTTP API + FastAPI Lambda (No VPC / No NAT Gateway)
+  # ---------------------------------------------------------------------------
+  CompassHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref EnvironmentName
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - POST
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - X-Admin-Token
+      Tags:
+        Owner: !Ref OwnerName
+        Project: !Ref ProjectName
+
+  CompassApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'au-compass-api-${EnvironmentName}'
+      CodeUri: ../backend/
+      Handler: app.lambda_handler.api_handler
+      Environment:
+        Variables:
+          APP_ENV: aws
+          LLM_PROVIDER: !Ref LlmProvider
+          STORAGE_PROVIDER: s3
+          SESSION_PROVIDER: dynamodb
+          S3_BUCKET_NAME: !Ref CanonicalKnowledgeBucket
+          DYNAMODB_SESSIONS_TABLE: !Ref SessionsTable
+          DYNAMODB_CRAWL_TABLE: !Ref CrawlJobsTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          MAX_OUTPUT_TOKENS: !Ref MaxOutputTokens
+          SQLITE_DB_PATH: /tmp/au_compass.db
+          LOCAL_DATA_DIR: /tmp/store
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref CanonicalKnowledgeBucket
+        - S3WritePolicy:
+            BucketName: !Ref CanonicalKnowledgeBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SessionsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:ApplyGuardrail
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AdminTokenParamName}'
+      Events:
+        ProxyRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CompassHttpApi
+            Path: /{proxy+}
+            Method: ANY
+        RootRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CompassHttpApi
+            Path: /
+            Method: GET
+
+  CompassApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/au-compass-api-${EnvironmentName}'
+      RetentionInDays: 7
+
+  # ---------------------------------------------------------------------------
+  # 5. Scheduled 24-Hour Sitemap Refresh Lambda
+  # ---------------------------------------------------------------------------
+  CompassCrawlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'au-compass-crawler-${EnvironmentName}'
+      CodeUri: ../backend/
+      Handler: app.lambda_handler.crawl_handler
+      Timeout: 60
+      Environment:
+        Variables:
+          APP_ENV: aws
+          STORAGE_PROVIDER: s3
+          S3_BUCKET_NAME: !Ref CanonicalKnowledgeBucket
+          DYNAMODB_CRAWL_TABLE: !Ref CrawlJobsTable
+          SQLITE_DB_PATH: /tmp/au_compass.db
+          LOCAL_DATA_DIR: /tmp/store
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref CanonicalKnowledgeBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CrawlJobsTable
+      Events:
+        DailyRefreshSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(24 hours)
+            Description: Automatic 24-hour AU Bank sitemap crawl and freshness check
+            Enabled: true
+        CrawlQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt CrawlQueue.Arn
+            BatchSize: 5
+
+  CompassCrawlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/au-compass-crawler-${EnvironmentName}'
+      RetentionInDays: 7
+
+  # ---------------------------------------------------------------------------
+  # 6. CloudWatch Operational Error Alarm
+  # ---------------------------------------------------------------------------
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'au-compass-api-errors-${EnvironmentName}'
+      AlarmDescription: Alert when AU Compass Lambda records invocation errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CompassApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for the AU Compass versioned API
+    Value: !Sub 'https://${CompassHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}'
+  KnowledgeBucketName:
+    Description: Private S3 bucket holding versioned canonical documents
+    Value: !Ref CanonicalKnowledgeBucket
+  SessionsTableName:
+    Description: DynamoDB table for TTL-backed conversation context
+    Value: !Ref SessionsTable

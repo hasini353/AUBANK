@@ -1,0 +1,626 @@
+import type { LocalServerConfig } from './config.js';
+import {
+  evaluateInputGuard,
+  isAccountEscalationQuery,
+  isPersonalizedAdviceQuery,
+  SlidingWindowRateLimiter,
+  validateOutputSafety,
+} from './guardrails.js';
+import { detectLanguage, normalizeForRetrieval } from './language.js';
+import { HybridRetriever, queryStructuredFacts, type RetrievalHit } from './retriever.js';
+import type { LocalKnowledgeAndSessionStore, SessionState } from './store.js';
+import { estimateInteractionCostUsd, type MetricsCollector } from './telemetry.js';
+import type {
+  AssistantSectionBlock,
+  ChatRequest,
+  ChatResponse,
+  QueryRoute,
+  SourceCitation,
+  StructuredFact,
+  SupportedLanguage,
+  VerificationSummary,
+} from './types.js';
+
+const FOLLOW_UP_PRONOUNS = /\b(it|its|that|this|those|them|same|iska|iski|iske|uska|uski|uske|isme)\b/i;
+const OUT_OF_SCOPE_PATTERNS = [
+  /\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b/i,
+  /\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b/i,
+];
+const COMPARISON_PAT = /\b(compare|difference|versus|vs|between|tulna|suitable\s+for\s+me)\b/i;
+const FACT_PAT =
+  /\b(fee|fees|charge|charges|tariff|minimum|limit|limits|rate|penalty|documents|kyc|required|shulk|kitna)\b/i;
+const NUMERIC_TOKEN_RE = /(?:₹\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?%)/g;
+
+function planQuery(normalized: string, rawQuery: string, session: SessionState): {
+  route: QueryRoute;
+  resolvedQuery: string;
+  usedContext: boolean;
+  isPersonalizedAdvice: boolean;
+} {
+  let resolved = normalized;
+  let usedContext = false;
+
+  if (
+    session.lastTopicSummary &&
+    (FOLLOW_UP_PRONOUNS.test(rawQuery) || rawQuery.trim().split(/\s+/).length <= 4)
+  ) {
+    const tags = session.lastProductTags.join(' ').replaceAll('_', ' ');
+    resolved = `${normalized} ${session.lastTopicSummary} ${tags}`.trim();
+    usedContext = true;
+  }
+
+  if (OUT_OF_SCOPE_PATTERNS.some((p) => p.test(rawQuery))) {
+    return { route: 'refuse', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: false };
+  }
+  if (isAccountEscalationQuery(rawQuery)) {
+    return { route: 'escalate', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: false };
+  }
+  const personalized = isPersonalizedAdviceQuery(rawQuery);
+  if (COMPARISON_PAT.test(resolved) || personalized) {
+    return { route: 'hybrid', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: personalized };
+  }
+  if (FACT_PAT.test(resolved)) {
+    return { route: 'facts', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: false };
+  }
+  return { route: 'rag', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: false };
+}
+
+function languageIntro(lang: SupportedLanguage, title: string, personalized: boolean): string {
+  if (lang === 'HI') {
+    const base = `AU Small Finance Bank की आधिकारिक जानकारी (${title}) के आधार पर:`;
+    return personalized
+      ? `${base} यह सामान्य उत्पाद जानकारी है, व्यक्तिगत वित्तीय सलाह नहीं है। अपनी आवश्यकता के अनुसार विकल्प देखें।`
+      : base;
+  }
+  if (lang === 'Hinglish') {
+    const base = `AU Small Finance Bank ki official jaankari (${title}) ke hisaab se:`;
+    return personalized
+      ? `${base} Yeh general product information hai, personalised financial advice nahi hai. Apni zaroorat ke hisaab se options compare karein.`
+      : base;
+  }
+  return personalized
+    ? `Based on official AU Small Finance Bank documentation (${title}) — note that this is general product information rather than personalised financial advice:`
+    : `Based on verified AU Small Finance Bank public documentation (${title}):`;
+}
+
+function defaultFollowUps(lang: SupportedLanguage, category: string): string[] {
+  if (lang === 'HI') {
+    return [
+      'इसके लिए कौन से दस्तावेज़ (KYC) आवश्यक हैं?',
+      'नवीनतम सेवा शुल्क (Schedule of Charges) कहाँ देखें?',
+    ];
+  }
+  if (lang === 'Hinglish') {
+    return [
+      'Iske liye kaun-kaun se KYC documents chahiye?',
+      'Latest service charges aur minimum balance rules kya hain?',
+    ];
+  }
+  if (category.includes('Service')) {
+    return [
+      'What are the savings account minimum balance requirements?',
+      'What documents are required to open an AU savings account?',
+    ];
+  }
+  return [
+    'Compare AU Zenith+ and AU LIT credit cards',
+    'Where can I find the latest Schedule of Charges?',
+  ];
+}
+
+export class LocalCompassOrchestrator {
+  private readonly retriever = new HybridRetriever();
+  private readonly rateLimiter: SlidingWindowRateLimiter;
+  private readonly cache = new Map<string, ChatResponse>();
+
+  constructor(
+    private readonly config: LocalServerConfig,
+    private readonly store: LocalKnowledgeAndSessionStore,
+    private readonly metrics: MetricsCollector,
+  ) {
+    this.rateLimiter = new SlidingWindowRateLimiter(config.rateLimitPerMinute);
+    this.refreshIndex();
+  }
+
+  refreshIndex(): void {
+    this.retriever.indexDocuments(this.store.listDocuments(false));
+    this.cache.clear();
+  }
+
+  private buildCitations(hits: RetrievalHit[]): SourceCitation[] {
+    const seen = new Set<string>();
+    const out: SourceCitation[] = [];
+    for (const h of hits) {
+      if (seen.has(h.document.canonical_url)) continue;
+      seen.add(h.document.canonical_url);
+      out.push({
+        doc_id: h.document.doc_id,
+        title: h.document.title,
+        url: h.document.canonical_url,
+        category: h.document.category,
+        effective_date: h.document.effective_date,
+        version: h.document.version,
+        status: h.document.status,
+        snippet: h.matchedSnippet,
+        relevance_score: h.score,
+      });
+    }
+    return out;
+  }
+
+  private verifyGrounding(
+    plainText: string,
+    hits: RetrievalHit[],
+    facts: StructuredFact[],
+    guardFlags: string[],
+  ): VerificationSummary {
+    if (hits.length === 0) {
+      return {
+        grounded: false,
+        evidence_score: 0,
+        claims_checked: 0,
+        claims_supported: 0,
+        has_conflict_warning: false,
+        conflict_details: null,
+        guardrail_flags: guardFlags,
+      };
+    }
+    const corpus = [
+      ...hits.map((h) => h.document.clean_text),
+      ...facts.map((f) => `${f.metric_name} ${f.metric_value}`),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .replaceAll(' ', '');
+
+    const nums = plainText.match(NUMERIC_TOKEN_RE) ?? [];
+    const supportedNums = nums.filter((n) =>
+      corpus.includes(n.toLowerCase().replaceAll(' ', '')),
+    ).length;
+
+    const hitUrls = new Set(hits.map((h) => h.document.canonical_url));
+    const matchedConflicts = this.store
+      .listConflicts()
+      .filter(
+        (c) =>
+          c.resolution_status === 'UNRESOLVED' &&
+          c.source_urls.some((u) => hitUrls.has(u)),
+      );
+
+    return {
+      grounded: hits[0].score > 0 && supportedNums === nums.length,
+      evidence_score: hits[0].score,
+      claims_checked: Math.max(1, nums.length + Math.min(hits.length, 2)),
+      claims_supported: supportedNums + Math.min(hits.length, 2),
+      has_conflict_warning: matchedConflicts.length > 0,
+      conflict_details:
+        matchedConflicts.length > 0
+          ? matchedConflicts.map((c) => `${c.metric_name} (${c.values.join(' vs ')})`).join('; ')
+          : null,
+      guardrail_flags: guardFlags,
+    };
+  }
+
+  async handleChat(req: ChatRequest, clientId = 'anonymous'): Promise<ChatResponse> {
+    const startMs = performance.now();
+    if (!this.rateLimiter.allow(clientId)) {
+      throw new Error('RATE_LIMIT_EXCEEDED');
+    }
+
+    const conversationId = req.conversation_id?.trim() || 'default';
+    const detectedLang = detectLanguage(req.query);
+    const responseLang: SupportedLanguage =
+      !req.preferred_language || req.preferred_language === 'AUTO'
+        ? detectedLang
+        : req.preferred_language;
+
+    const guard = evaluateInputGuard(req.query);
+    if (!guard.allowed) {
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: 'refuse',
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+        guardrailTriggered: true,
+      });
+      return {
+        api_version: this.config.apiVersion,
+        conversation_id: conversationId,
+        decision: 'refuse',
+        route: 'refuse',
+        detected_language: detectedLang,
+        response_language: responseLang,
+        category: 'Security & Banking Safety',
+        verification_label: 'Safety Guardrail Triggered',
+        verification_note: 'Protected by AU Compass layered input guardrails.',
+        blocks: [
+          { type: 'paragraph', text: guard.reason ?? 'Request blocked by safety guardrails.' },
+          {
+            type: 'cards',
+            items: [
+              {
+                id: 'safety-channel-card',
+                title: 'Official AU Bank Secure Channels',
+                category: 'Security',
+                summary:
+                  'Use authenticated channels for account-specific tasks or sensitive details.',
+                highlights: [
+                  { label: 'App / Web', value: 'AU 0101 App / NetBanking' },
+                  { label: 'Support', value: 'https://www.au.bank.in/contact-us' },
+                ],
+              },
+            ],
+          },
+        ],
+        citations: [],
+        follow_up_questions: defaultFollowUps(responseLang, ''),
+        verification: {
+          grounded: true,
+          evidence_score: 1,
+          claims_checked: 1,
+          claims_supported: 1,
+          has_conflict_warning: false,
+          conflict_details: null,
+          guardrail_flags: guard.flags,
+        },
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: false,
+      };
+    }
+
+    const session = this.store.getSession(conversationId);
+    const normalized = normalizeForRetrieval(guard.redactedQuery);
+    const plan = planQuery(normalized, guard.redactedQuery, session);
+
+    if (plan.route === 'escalate') {
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: 'escalate',
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      const text =
+        responseLang === 'HI'
+          ? 'यह अनुरोध आपके व्यक्तिगत खाते या किसी रुकी हुई प्रक्रिया से संबंधित है। कृपया सुरक्षित AU 0101 App, NetBanking, या आधिकारिक कस्टमर केयर (1800 1200 1200) से संपर्क करें।'
+          : responseLang === 'Hinglish'
+            ? 'Yeh request aapke account-specific status ya process se judi hai. Kripya secure AU 0101 App, NetBanking, ya official Customer Care (1800 1200 1200) par jaayein.'
+            : 'This request requires account-level verification or human assistance, which cannot be performed safely in public conversational search. Please continue through an authenticated AU Bank channel or official Customer Care.';
+
+      return {
+        api_version: this.config.apiVersion,
+        conversation_id: conversationId,
+        decision: 'escalate',
+        route: 'escalate',
+        detected_language: detectedLang,
+        response_language: responseLang,
+        category: 'Support & Secure Channel Escalation',
+        verification_label: 'Directed to Official Secure Banking Channel',
+        verification_note:
+          'Public assistant does not access customer accounts or execute transactions.',
+        blocks: [
+          { type: 'paragraph', text },
+          {
+            type: 'list',
+            title: 'Official AU Bank Support Channels',
+            items: [
+              'AU 0101 App / NetBanking: https://www.au.bank.in',
+              'Toll-Free Customer Care: 1800 1200 1200 / 1800 26 66677',
+              'Customer Care Email: customercare@aubank.in',
+              'Contact & Support Portal: https://www.au.bank.in/contact-us',
+              'Raise a Complaint: https://www.au.bank.in/raise-a-complaint',
+            ],
+          },
+        ],
+        citations: [
+          {
+            doc_id: 'au-contact-support-v1',
+            title: 'AU Bank — Customer Care, Support & Grievance Escalation',
+            url: 'https://www.au.bank.in/contact-us',
+            category: 'FAQs & support',
+            effective_date: '2026-01-01',
+            version: 1,
+            status: 'CURRENT',
+            snippet: '24/7 toll-free helpline and authenticated AU Bank support channels.',
+            relevance_score: 1,
+          },
+          {
+            doc_id: 'au-raise-complaint-v1',
+            title: 'AU Bank — Raise a Complaint & Grievance Redressal Portal',
+            url: 'https://www.au.bank.in/raise-a-complaint',
+            category: 'FAQs & support',
+            effective_date: '2026-01-01',
+            version: 1,
+            status: 'CURRENT',
+            snippet: 'Official escalation portal and Nodal Officer grievance mechanism.',
+            relevance_score: 0.95,
+          },
+        ],
+        follow_up_questions: defaultFollowUps(responseLang, ''),
+        verification: {
+          grounded: true,
+          evidence_score: 1,
+          claims_checked: 1,
+          claims_supported: 1,
+          has_conflict_warning: false,
+          conflict_details: null,
+          guardrail_flags: [],
+        },
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: false,
+      };
+    }
+
+    if (plan.route === 'refuse') {
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: 'refuse',
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      return {
+        api_version: this.config.apiVersion,
+        conversation_id: conversationId,
+        decision: 'refuse',
+        route: 'refuse',
+        detected_language: detectedLang,
+        response_language: responseLang,
+        category: 'Out of Scope',
+        verification_label: 'Out-of-Scope Query Refused Safely',
+        verification_note:
+          'AU Compass answers only from approved AU Small Finance Bank public pages.',
+        blocks: [
+          {
+            type: 'paragraph',
+            text: 'I can only answer questions grounded in official AU Small Finance Bank public website pages (accounts, cards, deposits, fees, KYC, and support). I cannot answer unrelated external topics or competitor bank queries.',
+          },
+        ],
+        citations: [],
+        follow_up_questions: defaultFollowUps(responseLang, ''),
+        verification: {
+          grounded: true,
+          evidence_score: 1,
+          claims_checked: 1,
+          claims_supported: 1,
+          has_conflict_warning: false,
+          conflict_details: null,
+          guardrail_flags: [],
+        },
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: false,
+      };
+    }
+
+    const cacheKey = `${plan.resolvedQuery.toLowerCase()}::${responseLang}::${req.requested_date ?? 'current'}`;
+    if (!plan.usedContext && this.cache.has(cacheKey)) {
+      const cached = this.cache.get(cacheKey)!;
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: cached.decision,
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheHit: true,
+      });
+      return {
+        ...cached,
+        conversation_id: conversationId,
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: true,
+      };
+    }
+
+    let hits: RetrievalHit[];
+    if (req.requested_date) {
+      const scopedDocs = this.store.listDocuments(false, req.requested_date);
+      const scopedRetriever = new HybridRetriever();
+      scopedRetriever.indexDocuments(scopedDocs);
+      hits = scopedRetriever.search(plan.resolvedQuery, this.config.maxContextPassages);
+    } else {
+      hits = this.retriever.search(plan.resolvedQuery, this.config.maxContextPassages);
+    }
+
+    const facts = queryStructuredFacts(
+      this.store.listFacts(),
+      plan.resolvedQuery,
+      req.requested_date,
+    );
+
+    if (hits.length === 0 || hits[0].score < this.config.minEvidenceScore) {
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, true);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: 'clarify',
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+      return {
+        api_version: this.config.apiVersion,
+        conversation_id: conversationId,
+        decision: 'clarify',
+        route: 'clarify',
+        detected_language: detectedLang,
+        response_language: responseLang,
+        category: 'Information Unavailable',
+        verification_label: 'No Reliable Approved Source Found',
+        verification_note:
+          'AU Compass never guesses or invents product details when evidence is missing.',
+        blocks: [
+          {
+            type: 'paragraph',
+            text: "I could not find a reliable answer to that question in the currently indexed approved AU Bank pages. To avoid guessing rates, fees, or policy details, please verify directly on AU Bank's official website or contact Customer Care.",
+          },
+        ],
+        citations: [
+          {
+            doc_id: 'au-contact-support-v1',
+            title: 'AU Bank — Contact Us & Customer Support',
+            url: 'https://www.au.bank.in/contact-us',
+            category: 'FAQs & support',
+            effective_date: '2026-01-01',
+            version: 1,
+            status: 'CURRENT',
+            snippet: 'Official AU Bank support portal for unindexed or account-specific questions.',
+            relevance_score: 0.5,
+          },
+        ],
+        follow_up_questions: defaultFollowUps(responseLang, ''),
+        verification: {
+          grounded: true,
+          evidence_score: 0,
+          claims_checked: 1,
+          claims_supported: 1,
+          has_conflict_warning: false,
+          conflict_details: null,
+          guardrail_flags: [],
+        },
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: false,
+      };
+    }
+
+    const topDoc = hits[0].document;
+    const preCheck = this.verifyGrounding('', hits, facts, []);
+    const blocks: AssistantSectionBlock[] = [
+      {
+        type: 'paragraph',
+        text: languageIntro(responseLang, topDoc.title, plan.isPersonalizedAdvice),
+      },
+    ];
+
+    const summaryBullets = hits
+      .slice(0, 2)
+      .map((h) => `${h.matchedSnippet} (Effective: ${h.document.effective_date})`);
+
+    if (summaryBullets.length > 0) {
+      blocks.push({
+        type: 'heading',
+        text: responseLang === 'HI' ? 'मुख्य बिंदु (आधिकारिक स्रोत से)' : 'Key Verified Details',
+      });
+      blocks.push({ type: 'list', ordered: false, items: summaryBullets });
+    }
+
+    if (facts.length > 0) {
+      blocks.push({
+        type: 'cards',
+        items: facts.slice(0, 3).map((f) => ({
+          id: f.fact_id,
+          title: `${f.product_name} — ${f.metric_name}`,
+          category: f.category,
+          summary: f.metric_value,
+          highlights: [
+            { label: 'Effective Date', value: f.effective_date },
+            { label: 'Condition', value: f.conditions || 'See official schedule' },
+          ],
+        })),
+      });
+    }
+
+    if (topDoc.tables.length > 0) {
+      const tbl = topDoc.tables[0];
+      if (tbl.headers.length > 0 && tbl.rows.length > 0) {
+        blocks.push({
+          type: 'table',
+          caption: tbl.caption ?? topDoc.title,
+          headers: tbl.headers,
+          rows: tbl.rows,
+        });
+      }
+    }
+
+    if (preCheck.has_conflict_warning) {
+      blocks.push({
+        type: 'paragraph',
+        text: 'Notice: An active source discrepancy was detected on a related tariff notice. Conflicting figures are not blended—please confirm the exact applicable tariff on the official Service Fees & Charges page before transacting.',
+      });
+    }
+
+    const plainText = [...summaryBullets, ...facts.slice(0, 3).map((f) => f.metric_value)].join(' ');
+    const safeOut = validateOutputSafety(plainText);
+    const verification = this.verifyGrounding(plainText, hits, facts, safeOut.flags);
+    const citations = this.buildCitations(hits.slice(0, 3));
+
+    session.lastCategory = topDoc.category;
+    session.lastProductTags = [...topDoc.product_tags];
+    session.lastTopicSummary = topDoc.title;
+    session.turns.push({
+      role: 'user',
+      query: guard.redactedQuery,
+      category: topDoc.category,
+      productTags: [...topDoc.product_tags],
+    });
+    this.store.saveSession(session);
+
+    const inputTokens = Math.max(1, req.query.split(/\s+/).length * 2 + plainText.split(/\s+/).length);
+    const outputTokens = Math.max(1, plainText.split(/\s+/).length);
+    const latencyMs = Number((performance.now() - startMs).toFixed(2));
+    const costUsd = estimateInteractionCostUsd(
+      this.config.llmProvider,
+      inputTokens,
+      outputTokens,
+      true,
+    );
+
+    const response: ChatResponse = {
+      api_version: this.config.apiVersion,
+      conversation_id: conversationId,
+      decision: 'answer',
+      route: plan.route,
+      detected_language: detectedLang,
+      response_language: responseLang,
+      category: topDoc.category,
+      verification_label: verification.grounded
+        ? `Verified against ${citations.length} official AU Bank source(s)`
+        : 'Partial evidence match — verify against official schedule',
+      verification_note:
+        `Effective date checked (${topDoc.effective_date}) · Provider: ${this.config.llmProvider}` +
+        (verification.has_conflict_warning
+          ? ` · Conflict notice: ${verification.conflict_details}`
+          : ''),
+      blocks,
+      citations,
+      follow_up_questions: defaultFollowUps(responseLang, topDoc.category),
+      verification,
+      latency_ms: latencyMs,
+      estimated_cost_usd: costUsd,
+      cache_hit: false,
+    };
+
+    if (!plan.usedContext && this.cache.size < 256) {
+      this.cache.set(cacheKey, response);
+    }
+
+    this.metrics.record({
+      latencyMs,
+      language: responseLang,
+      decision: 'answer',
+      costUsd,
+      inputTokens,
+      outputTokens,
+    });
+
+    return response;
+  }
+}

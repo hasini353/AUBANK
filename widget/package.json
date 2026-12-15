@@ -1,0 +1,24 @@
+{
+  "name": "@au-compass/widget",
+  "version": "1.0.0",
+  "description": "Embeddable Shadow DOM Web Component and script snippet for AU Compass conversational banking search.",
+  "type": "module",
+  "main": "./dist/au-compass-widget.umd.js",
+  "module": "./dist/au-compass-widget.es.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/au-compass-widget.es.js",
+      "require": "./dist/au-compass-widget.umd.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

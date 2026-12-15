@@ -1,0 +1,237 @@
+"""Lightweight Hybrid Retrieval Engine (BM25 + Dense Vector Cosine + RRF) with zero OpenSearch Serverless cost."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+from app.models.schemas import CanonicalDocument
+
+STOP_WORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "in", "on", "at", "for", "of", "to",
+    "from", "with", "by", "and", "or", "can", "could", "would", "should", "will", "do",
+    "does", "did", "i", "me", "my", "we", "you", "your", "it", "its", "what", "which",
+    "where", "when", "who", "how", "please", "tell", "explain", "give", "about",
+    "au", "bank", "banks", "small", "finance", "latest", "find",
+})
+
+# Hinglish / typo / banking synonym normalization for cross-lingual retrieval
+QUERY_EXPANSIONS: dict[str, list[str]] = {
+    "khata": ["account", "savings"],
+    "kholna": ["open", "opening", "kyc"],
+    "khulwana": ["open", "opening", "kyc"],
+    "bachat": ["savings", "account"],
+    "byaj": ["interest", "rate", "fd"],
+    "shulk": ["fee", "charges", "schedule"],
+    "charge": ["charges", "fee", "tariff", "mitc"],
+    "charges": ["fee", "charges", "schedule", "tariff"],
+    "fees": ["fee", "charges", "schedule"],
+    "savngs": ["savings"],
+    "acount": ["account"],
+    "documnts": ["documents", "kyc", "aadhaar", "pan"],
+    "kagaz": ["documents", "kyc", "aadhaar", "pan"],
+    "dastavez": ["documents", "kyc", "aadhaar", "pan"],
+    "todna": ["premature", "withdrawal", "fd"],
+    "paisa": ["balance", "transfer", "fund"],
+    "nakad": ["cash"],
+    "compare": ["compare", "variants", "difference", "zenith+", "lit"],
+    "tulna": ["compare", "variants"],
+    "vyakhya": ["glossary", "meaning", "explain"],
+    "matlab": ["glossary", "meaning", "explain"],
+    "madad": ["support", "grievance", "escalation"],
+    "ataka": ["unable", "stuck", "support"],
+    "खाता": ["account", "savings"],
+    "खोलना": ["open", "opening", "kyc"],
+    "दस्तावेज": ["documents", "kyc", "aadhaar", "pan"],
+    "शुल्क": ["charges", "fee", "schedule"],
+    "ब्याज": ["interest", "fd"],
+    "मदद": ["support", "escalation"],
+}
+
+
+def tokenize(text: str) -> list[str]:
+    cleaned = text.lower().replace("zenith+", "zenithplus")
+    raw = re.findall(r"[a-z0-9\u0900-\u097f]+", cleaned)
+    tokens: list[str] = []
+    for word in raw:
+        if word in STOP_WORDS:
+            continue
+        tokens.append(word)
+        if word in QUERY_EXPANSIONS:
+            tokens.extend(QUERY_EXPANSIONS[word])
+    return tokens
+
+
+def _char_ngrams(text: str, n: int = 3) -> Counter[str]:
+    """Build character n-gram counts to handle spelling typos and Romanised Hindi fuzziness."""
+    normalized = re.sub(r"\s+", " ", text.lower().strip())
+    if len(normalized) < n:
+        return Counter([normalized]) if normalized else Counter()
+    return Counter(normalized[i : i + n] for i in range(len(normalized) - n + 1))
+
+
+@dataclass(frozen=True)
+class RetrievalHit:
+    document: CanonicalDocument
+    score: float
+    bm25_score: float
+    vector_score: float
+    matched_snippet: str
+
+
+class HybridRetriever:
+    """In-memory BM25 + character/token TF-IDF vector index fused with Reciprocal Rank Fusion."""
+
+    def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
+        self._k1 = k1
+        self._b = b
+        self._docs: list[CanonicalDocument] = []
+        self._doc_tokens: list[list[str]] = []
+        self._doc_tf: list[Counter[str]] = []
+        self._idf: dict[str, float] = {}
+        self._avgdl: float = 1.0
+        self._doc_ngrams: list[Counter[str]] = []
+
+    def index_documents(self, documents: list[CanonicalDocument]) -> None:
+        self._docs = list(documents)
+        self._doc_tokens = []
+        self._doc_tf = []
+        self._doc_ngrams = []
+        df: Counter[str] = Counter()
+
+        for doc in self._docs:
+            searchable = f"{doc.title} {doc.category} {' '.join(doc.product_tags)} {doc.clean_text}"
+            toks = tokenize(searchable)
+            self._doc_tokens.append(toks)
+            tf = Counter(toks)
+            self._doc_tf.append(tf)
+            for unique_tok in tf.keys():
+                df[unique_tok] += 1
+            self._doc_ngrams.append(_char_ngrams(searchable))
+
+        total_docs = len(self._docs)
+        self._avgdl = (
+            sum(len(t) for t in self._doc_tokens) / total_docs if total_docs else 1.0
+        )
+        self._idf = {
+            term: math.log(1.0 + (total_docs - freq + 0.5) / (freq + 0.5))
+            for term, freq in df.items()
+        }
+
+    def _bm25_scores(self, query_tokens: list[str]) -> list[float]:
+        scores: list[float] = []
+        for idx, tf in enumerate(self._doc_tf):
+            dl = len(self._doc_tokens[idx]) or 1
+            score = 0.0
+            for term in query_tokens:
+                if term not in tf:
+                    continue
+                freq = tf[term]
+                idf = self._idf.get(term, 0.0)
+                denom = freq + self._k1 * (1.0 - self._b + self._b * (dl / self._avgdl))
+                score += idf * ((freq * (self._k1 + 1.0)) / denom)
+            scores.append(score)
+        return scores
+
+    def _cosine_ngram_scores(self, query_text: str) -> list[float]:
+        q_vec = _char_ngrams(query_text)
+        q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+        if q_norm == 0.0:
+            return [0.0] * len(self._docs)
+
+        scores: list[float] = []
+        for d_vec in self._doc_ngrams:
+            d_norm = math.sqrt(sum(v * v for v in d_vec.values()))
+            if d_norm == 0.0:
+                scores.append(0.0)
+                continue
+            dot = sum(q_vec[k] * d_vec.get(k, 0) for k in q_vec)
+            scores.append(dot / (q_norm * d_norm))
+        return scores
+
+    def _extract_best_snippet(self, doc: CanonicalDocument, query_tokens: list[str]) -> str:
+        sentences = re.split(r"(?<=[.!?])\s+", doc.clean_text)
+        if not sentences:
+            return doc.clean_text[:240]
+        q_set = set(query_tokens)
+        best_sentence = sentences[0]
+        best_overlap = -1
+        for sentence in sentences:
+            s_toks = set(tokenize(sentence))
+            overlap = len(q_set & s_toks)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_sentence = sentence
+        return best_sentence[:280]
+
+    def search(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        category_filter: str | None = None,
+    ) -> list[RetrievalHit]:
+        if not self._docs:
+            return []
+
+        q_tokens = tokenize(query)
+        bm25 = self._bm25_scores(q_tokens)
+        vec = self._cosine_ngram_scores(query)
+
+        # Normalize both signals and fuse via Reciprocal Rank Fusion + weighted score
+        bm25_ranked = sorted(range(len(self._docs)), key=lambda i: bm25[i], reverse=True)
+        vec_ranked = sorted(range(len(self._docs)), key=lambda i: vec[i], reverse=True)
+        bm25_rank = {doc_idx: rank + 1 for rank, doc_idx in enumerate(bm25_ranked)}
+        vec_rank = {doc_idx: rank + 1 for rank, doc_idx in enumerate(vec_ranked)}
+
+        max_bm25 = max(bm25) if max(bm25) > 0 else 1.0
+        max_vec = max(vec) if max(vec) > 0 else 1.0
+
+        raw_query_terms = list(
+            dict.fromkeys(
+                w
+                for w in re.findall(
+                    r"[a-z0-9\u0900-\u097f]+",
+                    query.lower().replace("zenith+", "zenithplus"),
+                )
+                if w not in STOP_WORDS
+            )
+        )
+
+        hits: list[RetrievalHit] = []
+        for idx, doc in enumerate(self._docs):
+            if category_filter and doc.category != category_filter:
+                continue
+            if bm25[idx] <= 0.0 and vec[idx] < 0.06:
+                continue
+
+            doc_tf = self._doc_tf[idx]
+            matched_raw = sum(
+                1
+                for t in raw_query_terms
+                if t in doc_tf or any(exp in doc_tf for exp in QUERY_EXPANSIONS.get(t, []))
+            )
+            coverage = (matched_raw / len(raw_query_terms)) if raw_query_terms else 0.0
+            if len(raw_query_terms) >= 3 and coverage < 0.45:
+                continue
+
+            rrf = (1.0 / (40 + bm25_rank[idx])) + (1.0 / (40 + vec_rank[idx]))
+            norm_bm25 = bm25[idx] / max_bm25
+            norm_vec = vec[idx] / max_vec
+            base = 0.55 * norm_bm25 + 0.30 * norm_vec + 6.0 * rrf
+            combined = round(min(1.0, base * (0.35 + 0.65 * coverage)), 4)
+
+            hits.append(
+                RetrievalHit(
+                    document=doc,
+                    score=combined,
+                    bm25_score=round(bm25[idx], 4),
+                    vector_score=round(vec[idx], 4),
+                    matched_snippet=self._extract_best_snippet(doc, q_tokens),
+                )
+            )
+
+        hits.sort(key=lambda h: h.score, reverse=True)
+        return hits[:top_k]

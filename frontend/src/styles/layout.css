@@ -1,0 +1,112 @@
+/* ==========================================================================
+   Application Shell & Two-Column Workspace Layout
+   ========================================================================== */
+
+.app-shell {
+  display: flex;
+  height: 100dvh;
+  min-height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--bg-primary);
+}
+
+.app-shell__workspace {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding-top: max(var(--shell-padding-top), env(safe-area-inset-top));
+  padding-right: max(var(--shell-padding-x), env(safe-area-inset-right));
+  padding-bottom: max(var(--shell-padding-bottom), env(safe-area-inset-bottom));
+  padding-left: max(var(--shell-padding-x), env(safe-area-inset-left));
+  background-color: var(--bg-primary);
+  background-image: radial-gradient(
+    ellipse 72% 52% at 50% 42%,
+    rgba(0, 157, 145, 0.05) 0%,
+    rgba(66, 191, 203, 0.02) 45%,
+    transparent 78%
+  );
+  background-repeat: no-repeat;
+}
+
+.app-shell__inner {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--shell-max-width);
+  margin-inline: auto;
+  gap: var(--space-3);
+}
+
+.app-shell__top {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.app-shell__main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: var(--space-3);
+}
+
+.app-shell__center {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: var(--space-2);
+}
+
+.app-shell__center--compact {
+  padding-top: var(--space-3);
+}
+
+.app-shell__bottom {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+@media (max-width: 1024px) {
+  .app-shell__workspace {
+    padding-inline: clamp(0.75rem, 2.2vw, 1.25rem);
+  }
+}
+
+@media (max-height: 680px) {
+  .app-shell__workspace {
+    padding-top: max(0.625rem, env(safe-area-inset-top));
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .app-shell__inner,
+  .app-shell__main {
+    gap: var(--space-2);
+  }
+
+  .app-shell__center {
+    padding-block: var(--space-1);
+  }
+}
+
+@media (max-width: 768px) {
+  .app-shell__inner,
+  .app-shell__main {
+    gap: var(--space-2);
+  }
+}

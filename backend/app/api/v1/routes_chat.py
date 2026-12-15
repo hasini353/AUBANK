@@ -1,0 +1,63 @@
+"""Customer-facing conversational search, voice transcription stub, and session routes."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+
+from app.core.container import AppContainer, get_container
+from app.data.seed_knowledge import TRUSTED_SOURCE_DIRECTORY
+from app.models.schemas import ChatRequest, ChatResponse, VoiceTranscribeResponse
+
+router = APIRouter(tags=["chat"])
+
+
+@router.get("/sources")
+async def list_trusted_sources() -> dict[str, object]:
+    """Return the official verified AU Small Finance Bank source directory."""
+    return {
+        "official_domain": "https://www.au.bank.in",
+        "sources": TRUSTED_SOURCE_DIRECTORY,
+    }
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat_endpoint(
+    payload: ChatRequest,
+    request: Request,
+    container: AppContainer = Depends(get_container),
+) -> ChatResponse:
+    client_ip = request.client.host if request.client else "anonymous"
+    try:
+        return await container.orchestrator.handle_chat(payload, client_id=client_ip)
+    except PermissionError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@router.delete("/sessions/{conversation_id}")
+async def clear_session(
+    conversation_id: str,
+    container: AppContainer = Depends(get_container),
+) -> dict[str, str]:
+    container.session_store.delete(conversation_id)
+    return {"status": "deleted", "conversation_id": conversation_id}
+
+
+@router.post("/voice/transcribe", response_model=VoiceTranscribeResponse)
+async def transcribe_voice(
+    audio: UploadFile = File(...),
+) -> VoiceTranscribeResponse:
+    """Voice transcription endpoint.
+
+    In local zero-credit mode, browsers use Web Speech API directly and fall back here
+    only when uploading audio blobs (wired for Amazon Transcribe in AWS mode).
+    """
+    _ = await audio.read()
+    return VoiceTranscribeResponse(
+        transcript="",
+        detected_language="EN",
+        provider="local_browser_speech_recommended",
+        note=(
+            "Audio upload received. Enable Amazon Transcribe in AWS mode or use live "
+            "Web Speech API dictation in the AU Compass composer."
+        ),
+    )

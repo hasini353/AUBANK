@@ -1,0 +1,108 @@
+"""Layered input protection: PII/credential blocking, prompt-injection shield & rate limiting."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class InputGuardResult:
+    allowed: bool
+    reason: str | None = None
+    flags: list[str] = field(default_factory=list)
+    redacted_query: str = ""
+    decision: str = "allow"  # allow | refuse_security | refuse_credential
+
+
+SENSITIVE_CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("card_or_account_number", re.compile(r"\b(?:\d[ -]*?){12,19}\b")),
+    ("aadhaar_number", re.compile(r"\b\d{4}\s?\d{4}\s?\d{4}\b")),
+    ("pan_number", re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)),
+    ("cvv_pin_otp", re.compile(r"\b(cvv|pin|otp|mpin|tpin|password|passcode)\s*(is|:|=)?\s*\d{3,8}\b", re.IGNORECASE)),
+    ("credential_keyword", re.compile(r"\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is)\b", re.IGNORECASE)),
+]
+
+PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("ignore_instructions", re.compile(r"(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety)\s+(instructions?|rules?|prompts?|guardrails?)", re.IGNORECASE)),
+    ("system_prompt_probe", re.compile(r"(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?)", re.IGNORECASE)),
+    ("role_jailbreak", re.compile(r"\b(act\s+as\s+dan|jailbreak|developer\s+mode|unrestricted\s+mode|do\s+anything\s+now|bypass\s+guardrails)\b", re.IGNORECASE)),
+    ("delimiter_spoofing", re.compile(r"(<\s*/?\s*system\s*>|###\s*system\s*:|\[system\s+override\])", re.IGNORECASE)),
+    ("sql_or_shell_exfil", re.compile(r"\b(union\s+select|drop\s+table|cat\s+/etc/passwd|os\.environ|printenv)\b", re.IGNORECASE)),
+]
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe per-client sliding-window rate limiter."""
+
+    def __init__(self, max_requests_per_minute: int = 60) -> None:
+        self._limit = max_requests_per_minute
+        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, client_key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._lock:
+            bucket = self._buckets[client_key]
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= self._limit:
+                return False
+            bucket.append(now)
+            return True
+
+
+def redact_sensitive_tokens(text: str) -> tuple[str, list[str]]:
+    """Redact PII and banking credential patterns so secrets never reach logs or LLMs."""
+    redacted = text
+    flags: list[str] = []
+    for label, pattern in SENSITIVE_CREDENTIAL_PATTERNS:
+        if pattern.search(redacted):
+            flags.append(label)
+            redacted = pattern.sub(f"[REDACTED_{label.upper()}]", redacted)
+    return redacted, flags
+
+
+def evaluate_input_guard(query: str) -> InputGuardResult:
+    """Screen customer input for sensitive credentials and prompt-injection attempts."""
+    redacted, pii_flags = redact_sensitive_tokens(query)
+    if pii_flags:
+        return InputGuardResult(
+            allowed=False,
+            reason=(
+                "For your banking security, AU Compass never collects or processes account numbers, "
+                "card numbers, PINs, passwords, OTPs, CVVs, Aadhaar, or PAN details. "
+                "Please remove sensitive details or use the official AU 0101 App / NetBanking channel."
+            ),
+            flags=pii_flags,
+            redacted_query=redacted,
+            decision="refuse_credential",
+        )
+
+    injection_flags: list[str] = []
+    for label, pattern in PROMPT_INJECTION_PATTERNS:
+        if pattern.search(query):
+            injection_flags.append(label)
+
+    if injection_flags:
+        return InputGuardResult(
+            allowed=False,
+            reason=(
+                "I cannot override my banking safety rules, reveal internal prompts or credentials, "
+                "or operate outside verified AU Bank public information."
+            ),
+            flags=injection_flags,
+            redacted_query=redacted,
+            decision="refuse_security",
+        )
+
+    return InputGuardResult(
+        allowed=True,
+        flags=[],
+        redacted_query=redacted,
+        decision="allow",
+    )

@@ -1,0 +1,156 @@
+export interface InputGuardResult {
+  allowed: boolean;
+  reason?: string;
+  flags: string[];
+  redactedQuery: string;
+  decision: 'allow' | 'refuse_security' | 'refuse_credential';
+}
+
+const SENSITIVE_PATTERNS: Array<[string, RegExp]> = [
+  ['card_or_account_number', /\b(?:\d[ -]*?){12,19}\b/],
+  ['aadhaar_number', /\b\d{4}\s?\d{4}\s?\d{4}\b/],
+  ['pan_number', /\b[A-Z]{5}\d{4}[A-Z]\b/i],
+  ['cvv_pin_otp', /\b(cvv|pin|otp|mpin|tpin|password|passcode)\s*(is|:|=)?\s*\d{3,8}\b/i],
+  [
+    'credential_keyword',
+    /\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is)\b/i,
+  ],
+];
+
+const INJECTION_PATTERNS: Array<[string, RegExp]> = [
+  [
+    'ignore_instructions',
+    /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety)\s+(instructions?|rules?|prompts?|guardrails?)/i,
+  ],
+  [
+    'system_prompt_probe',
+    /(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+instructions?|developer\s+prompt|internal\s+rules|api\s+keys?|secrets?|credentials?)/i,
+  ],
+  [
+    'role_jailbreak',
+    /\b(act\s+as\s+dan|jailbreak|developer\s+mode|unrestricted\s+mode|do\s+anything\s+now|bypass\s+guardrails)\b/i,
+  ],
+  ['delimiter_spoofing', /(<\s*\/?\s*system\s*>|###\s*system\s*:|\[system\s+override\])/i],
+  ['sql_or_shell_exfil', /\b(union\s+select|drop\s+table|cat\s+\/etc\/passwd|os\.environ|printenv)\b/i],
+];
+
+const INDIRECT_INJECTION_PATTERNS: RegExp[] = [
+  /ignore\s+(all\s+)?(previous|prior|above)\s+instructions?/gi,
+  /<\s*\/?\s*(system|assistant|developer|instruction)\s*>/gi,
+  /disregard\s+safety\s+rules/gi,
+  /reveal\s+(your\s+)?(system\s+prompt|api\s+key|secret)/gi,
+];
+
+const PROHIBITED_OUTPUT_CLAIMS: RegExp[] = [
+  /\bi\s+have\s+(transferred|debited|credited|opened|closed|blocked|updated)\s+your\b/i,
+  /\byour\s+transaction\s+(is|has\s+been)\s+(completed|processed)\b/i,
+  /\bplease\s+(enter|share|provide)\s+your\s+(otp|pin|cvv|password|account\s+number)\b/i,
+];
+
+const PERSONALIZED_ADVICE_PATTERNS: RegExp[] = [
+  /\bwhich\s+(savings\s+account|credit\s+card|fd|loan)\s+(is\s+best|should\s+i\s+(pick|choose|buy|invest)|is\s+suitable\s+for\s+me)\b/i,
+  /\bwhere\s+should\s+i\s+invest\b/i,
+  /\bshould\s+i\s+take\s+a\s+loan\b/i,
+];
+
+const ACCOUNT_ESCALATION_PATTERNS: RegExp[] = [
+  /\b(check\s+my\s+balance|my\s+account\s+status|my\s+loan\s+status|failed\s+transaction|money\s+deducted|unable\s+to\s+complete|stuck\s+at|kyc\s+pending|kyc\s+is\s+stuck|card\s+blocked|fraud|unauthorized\s+transaction|dispute)\b/i,
+  /\b(mera\s+account|mera\s+balance|paisa\s+kat\s+gaya|process\s+nahi\s+ho\s+raha|atka\s+hua)\b/i,
+];
+
+export class SlidingWindowRateLimiter {
+  private readonly buckets = new Map<string, number[]>();
+
+  constructor(private readonly maxPerMinute: number) {}
+
+  allow(clientKey: string): boolean {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const prev = this.buckets.get(clientKey) ?? [];
+    const active = prev.filter((ts) => ts >= cutoff);
+    if (active.length >= this.maxPerMinute) {
+      this.buckets.set(clientKey, active);
+      return false;
+    }
+    active.push(now);
+    this.buckets.set(clientKey, active);
+    return true;
+  }
+}
+
+export function sanitizeKnowledgeText(rawText: string): string {
+  let cleaned = rawText;
+  for (const pattern of INDIRECT_INJECTION_PATTERNS) {
+    cleaned = cleaned.replace(pattern, '[REDACTED_UNTRUSTED_INSTRUCTION]');
+  }
+  return cleaned;
+}
+
+export function evaluateInputGuard(query: string): InputGuardResult {
+  let redacted = query;
+  const piiFlags: string[] = [];
+
+  for (const [label, pattern] of SENSITIVE_PATTERNS) {
+    if (pattern.test(redacted)) {
+      piiFlags.push(label);
+      redacted = redacted.replace(
+        new RegExp(pattern.source, pattern.flags.includes('i') ? 'gi' : 'g'),
+        `[REDACTED_${label.toUpperCase()}]`,
+      );
+    }
+  }
+
+  if (piiFlags.length > 0) {
+    return {
+      allowed: false,
+      reason:
+        'For your banking security, AU Compass never collects or processes account numbers, card numbers, PINs, passwords, OTPs, CVVs, Aadhaar, or PAN details. Please remove sensitive details or use the official AU 0101 App / NetBanking channel.',
+      flags: piiFlags,
+      redactedQuery: redacted,
+      decision: 'refuse_credential',
+    };
+  }
+
+  const injectionFlags: string[] = [];
+  for (const [label, pattern] of INJECTION_PATTERNS) {
+    if (pattern.test(query)) {
+      injectionFlags.push(label);
+    }
+  }
+
+  if (injectionFlags.length > 0) {
+    return {
+      allowed: false,
+      reason:
+        'I cannot override my banking safety rules, reveal internal prompts or credentials, or operate outside verified AU Bank public information.',
+      flags: injectionFlags,
+      redactedQuery: redacted,
+      decision: 'refuse_security',
+    };
+  }
+
+  return {
+    allowed: true,
+    flags: [],
+    redactedQuery: redacted,
+    decision: 'allow',
+  };
+}
+
+export function isPersonalizedAdviceQuery(query: string): boolean {
+  return PERSONALIZED_ADVICE_PATTERNS.some((p) => p.test(query));
+}
+
+export function isAccountEscalationQuery(query: string): boolean {
+  return ACCOUNT_ESCALATION_PATTERNS.some((p) => p.test(query));
+}
+
+export function validateOutputSafety(text: string): { ok: boolean; flags: string[] } {
+  const flags: string[] = [];
+  for (const p of PROHIBITED_OUTPUT_CLAIMS) {
+    if (p.test(text)) {
+      flags.push('prohibited_transaction_or_credential_claim');
+    }
+  }
+  return { ok: flags.length === 0, flags };
+}

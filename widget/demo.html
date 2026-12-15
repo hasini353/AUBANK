@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AU Bank Host Page — AU Compass Embed Demo</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        margin: 0;
+        padding: 40px 24px;
+        background: #f5f7fa;
+        color: #101f35;
+      }
+      .card {
+        max-width: 780px;
+        margin: 0 auto;
+        background: #ffffff;
+        border: 1px solid #d2dce7;
+        border-radius: 14px;
+        padding: 28px;
+      }
+      pre {
+        background: #101f35;
+        color: #e2e8f0;
+        padding: 14px;
+        border-radius: 10px;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Simulated AU Bank Website Host Page</h1>
+      <p>
+        This page demonstrates how AU Compass embeds into any existing AU Bank web page using a
+        single Shadow DOM Web Component script snippet with zero CSS interference.
+      </p>
+      <pre><code>&lt;script src="./dist/au-compass-widget.umd.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  window.AUCompass.init({
+    apiBaseUrl: 'http://localhost:8000',
+    apiVersion: 'v1',
+    placement: 'bottom-right',
+    brandName: 'AU Compass',
+    defaultLanguage: 'EN',
+  });
+&lt;/script&gt;</code></pre>
+    </main>
+
+    <script src="./dist/au-compass-widget.umd.js"></script>
+    <script>
+      window.AUCompass.init({
+        apiBaseUrl: 'http://localhost:8000',
+        apiVersion: 'v1',
+        placement: 'bottom-right',
+        brandName: 'AU Compass',
+        defaultLanguage: 'EN',
+      });
+    </script>
+  </body>
+</html>
