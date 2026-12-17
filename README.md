@@ -20,7 +20,15 @@ AU Bank's public website hosts 3,000+ pages spanning products, service fees, not
 
 ---
 
-## 2. Repository Structure
+## 2. Architecture Overview
+
+![AU Compass End-to-End Architecture](docs/diagrams/end-to-end-architecture.svg)
+
+> Full diagrams (End-to-End Pipeline, Dual Knowledge Engines, and Local vs. AWS `ap-south-1` Serverless Deployment) are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [`docs/diagrams/`](docs/diagrams/).
+
+---
+
+## 3. Repository Structure
 
 ```text
 AU-compass-main/
@@ -30,14 +38,14 @@ AU-compass-main/
 ├── backend/           # Python FastAPI modular monolith + AWS Lambda/Mangum handler & pytest suite
 ├── eval/              # Reproducible 8-category evaluation benchmark dataset & measured reports (eval/results/)
 ├── infra/             # AWS SAM serverless template (ap-south-1, zero NAT/OpenSearch Serverless) + deploy/destroy scripts
-├── docs/              # Architecture, API Reference, Submission Checklist, and Security & Known Limitations
+├── docs/              # Architecture + SVG/Mermaid diagrams, API Reference, Submission Checklist, Security & Limitations
 ├── start-local.ps1    # One-command local launcher (Backend :8000 + Frontend :5173 + Widget :4173)
 └── docker-compose.yml # Containerized local stack
 ```
 
 ---
 
-## 3. Trusted Official AU Bank Source Categories
+## 4. Trusted Official AU Bank Source Categories
 
 All seeded knowledge records and citations map strictly to verified `https://www.au.bank.in` pages:
 
@@ -55,7 +63,7 @@ All seeded knowledge records and citations map strictly to verified `https://www
 
 ---
 
-## 4. Running Locally (Zero Cloud Credits Required)
+## 5. Running Locally (Zero Cloud Credits Required)
 
 ### Option A: Native Local Stack (Node.js 20/22+ — Zero Python/Docker/Cloud Needed)
 
@@ -114,7 +122,7 @@ Open `widget/demo.html` against a static server to see `<au-compass-widget>` emb
 
 ---
 
-## 5. Deploying to AWS (`ap-south-1`, AUreka USD 100 Budget Safe)
+## 6. Deploying to AWS (`ap-south-1`, AUreka USD 100 Budget Safe)
 
 The [AWS SAM template](infra/template.yaml) follows every AUreka Hackathon guardrail:
 - **Region:** `ap-south-1` (Mumbai) via AWS IAM Identity Center SSO (`aws sso login --profile team`)
