@@ -221,6 +221,20 @@ test('Multilingual Hinglish jailbreak blocked, dynamic HTML conflict detected & 
     assert.equal(compareLoans.route, 'hybrid');
     assert.ok(compareLoans.blocks.some((b) => b.type === 'table'));
     assert.ok(compareLoans.citations.some((c) => c.url.includes('personal-loan') || c.url.includes('home-loan')));
+
+    const helloResp = await runtime.orchestrator.handleChat({
+      query: 'hello',
+      conversation_id: 'conv-greet',
+    });
+    assert.equal(helloResp.decision, 'answer');
+    assert.equal(helloResp.category, 'Welcome & Assistance');
+    assert.equal(helloResp.citations.length, 0);
+
+    const gibberish = await runtime.orchestrator.handleChat({
+      query: 'asdfghjkl',
+      conversation_id: 'conv-gib',
+    });
+    assert.equal(gibberish.decision, 'clarify');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

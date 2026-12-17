@@ -22,6 +22,10 @@ import type {
 } from './types.js';
 
 const FOLLOW_UP_PRONOUNS = /\b(it|its|that|this|those|them|same|iska|iski|iske|uska|uski|uske|isme)\b/i;
+const GREETING_PAT =
+  /^(?:hi+|hello+|hey+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|kya\s+haal|kaise\s+ho)[!.,\s]*$/i;
+const COURTESY_PAT =
+  /^(?:thanks?|thank\s+you|thx|dhanyawad|shukriya|ok(?:ay)?|got\s+it|bye+|goodbye)[!.,\s]*$/i;
 const OUT_OF_SCOPE_PATTERNS = [
   /\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b/i,
   /\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b/i,
@@ -317,6 +321,65 @@ export class LocalCompassOrchestrator {
           has_conflict_warning: false,
           conflict_details: null,
           guardrail_flags: guard.flags,
+        },
+        latency_ms: latencyMs,
+        estimated_cost_usd: costUsd,
+        cache_hit: false,
+      };
+    }
+
+    const trimmedRaw = guard.redactedQuery.trim();
+    if (GREETING_PAT.test(trimmedRaw) || COURTESY_PAT.test(trimmedRaw)) {
+      const isThanks = COURTESY_PAT.test(trimmedRaw);
+      const latencyMs = Number((performance.now() - startMs).toFixed(2));
+      const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
+      this.metrics.record({
+        latencyMs,
+        language: responseLang,
+        decision: 'answer',
+        costUsd,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+
+      const greetingText = isThanks
+        ? responseLang === 'HI'
+          ? 'आपका स्वागत है! यदि आपको AU Small Finance Bank के खातों, कार्ड, ऋण या सेवा शुल्क से जुड़ा कोई और प्रश्न पूछना हो तो बताएं।'
+          : responseLang === 'Hinglish'
+            ? 'Aapka swagat hai! Agar AU Bank accounts, cards, loans ya service charges ke baare me koi aur sawaal ho to poochhein.'
+            : "You're welcome! Let me know if you have any other questions about AU Small Finance Bank accounts, cards, deposits, loans, or service charges."
+        : responseLang === 'HI'
+          ? 'नमस्ते! मैं AU Compass हूँ — AU Small Finance Bank की आधिकारिक सार्वजनिक जानकारी खोजने में आपकी मदद के लिए। आप बचत खाते, KYC दस्तावेज़, क्रेडिट/डेबिट कार्ड, FD, लोन या सेवा शुल्क के बारे में पूछ सकते हैं।'
+          : responseLang === 'Hinglish'
+            ? 'Namaste! Main AU Compass hoon — AU Small Finance Bank ki official public jaankari dhoondhne me aapki madad ke liye. Aap savings account, KYC documents, cards, FD, loans ya service charges ke baare me pooch sakte hain.'
+            : 'Hello! I am AU Compass, your assistant for official AU Small Finance Bank public information. Ask me about savings or current accounts, KYC documents, credit/debit cards, fixed deposits, loans, or the latest Schedule of Charges.';
+
+      return {
+        api_version: this.config.apiVersion,
+        conversation_id: conversationId,
+        decision: 'answer',
+        route: 'rag',
+        detected_language: detectedLang,
+        response_language: responseLang,
+        category: 'Welcome & Assistance',
+        verification_label: 'Conversational Assistant Ready',
+        verification_note:
+          'Answers only from approved AU Small Finance Bank public pages — never share OTPs, PINs, or account numbers.',
+        blocks: [{ type: 'paragraph', text: greetingText }],
+        citations: [],
+        follow_up_questions: [
+          'What documents are required to open an AU savings account?',
+          'Compare AU Zenith+ and AU LIT credit cards',
+          'Where can I find the latest Schedule of Charges?',
+        ],
+        verification: {
+          grounded: true,
+          evidence_score: 1,
+          claims_checked: 1,
+          claims_supported: 1,
+          has_conflict_warning: false,
+          conflict_details: null,
+          guardrail_flags: [],
         },
         latency_ms: latencyMs,
         estimated_cost_usd: costUsd,

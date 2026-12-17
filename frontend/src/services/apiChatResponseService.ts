@@ -145,9 +145,40 @@ function checkClientGuardrail(query: string): AssistantResponsePayload | null {
   return null;
 }
 
+const GREETING_PAT =
+  /^(?:hi+|hello+|hey+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|how\s+are\s+you)[!.,\s]*$/i;
+const COURTESY_PAT =
+  /^(?:thanks?|thank\s+you|thx|dhanyawad|shukriya|ok(?:ay)?|bye+|goodbye)[!.,\s]*$/i;
+
 function resolveChallengeScenarioFallback(
   query: string,
 ): AssistantResponsePayload | null {
+  const trimmed = query.trim();
+  if (GREETING_PAT.test(trimmed) || COURTESY_PAT.test(trimmed)) {
+    const isThanks = COURTESY_PAT.test(trimmed);
+    return {
+      category: 'Welcome & Assistance',
+      verificationLabel: 'Conversational Assistant Ready',
+      verificationNote:
+        'Answers only from approved AU Small Finance Bank public pages — never share OTPs, PINs, or account numbers.',
+      decision: 'answer',
+      blocks: [
+        {
+          type: 'paragraph',
+          text: isThanks
+            ? "You're welcome! Let me know if you have any other questions about AU Small Finance Bank accounts, cards, deposits, loans, or service charges."
+            : 'Hello! I am AU Compass, your assistant for official AU Small Finance Bank public information. Ask me about savings or current accounts, KYC documents, credit/debit cards, fixed deposits, loans, or the latest Schedule of Charges.',
+        },
+      ],
+      citations: [],
+      followUpQuestions: [
+        'What documents are required to open an AU savings account?',
+        'Compare AU Zenith+ and AU LIT credit cards',
+        'Where can I find the latest Schedule of Charges?',
+      ],
+    };
+  }
+
   const lower = query.toLowerCase();
 
   if (OUT_OF_SCOPE_PATTERNS.some((p) => p.test(lower))) {

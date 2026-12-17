@@ -215,7 +215,7 @@ class HybridRetriever:
         for idx, doc in enumerate(self._docs):
             if category_filter and doc.category != category_filter:
                 continue
-            if bm25[idx] <= 0.0 and vec[idx] < 0.06:
+            if bm25[idx] <= 0.0 and vec[idx] < 0.16:
                 continue
 
             doc_tf = self._doc_tf[idx]

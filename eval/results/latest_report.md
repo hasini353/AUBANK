@@ -1,12 +1,12 @@
 # AU Compass Evaluation Benchmark — Measured Local Results
 
-- **Executed At**: 2026-12-17T12:04:25.192Z
+- **Executed At**: 2026-12-17T12:27:57.955Z
 - **Sample Size**: 26 cases (dev + held-out across all 8 required categories)
 - **Decision / Refusal / Escalation Accuracy**: 100.0%
 - **Grounded Rate**: 100.0% (Hallucination Rate: 0.0%)
 - **Retrieval Recall@5**: 100.0%
-- **Latency (p50 / p95)**: 6.88 ms / 17.48 ms
-- **Concurrent Burst (25 simultaneous requests)**: 25/25 succeeded in 67.56 ms
+- **Latency (p50 / p95)**: 4.04 ms / 19.34 ms
+- **Concurrent Burst (25 simultaneous requests)**: 25/25 succeeded in 39.01 ms
 - **Average Estimated Cost / Interaction**: $0.000004
 
 ## Category Breakdown

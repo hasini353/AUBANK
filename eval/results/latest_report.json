@@ -1,19 +1,19 @@
 {
   "benchmark_name": "AU Compass Evaluation Benchmark",
-  "executed_at": "2026-12-17T12:04:25.192Z",
+  "executed_at": "2026-12-17T12:27:57.955Z",
   "runtime_mode": "local_zero_cloud_credit",
   "sample_size": 26,
   "decision_accuracy": 1,
   "grounded_rate": 1,
   "hallucination_rate": 0,
   "recall_at_5": 1,
-  "p50_latency_ms": 6.88,
-  "p95_latency_ms": 17.48,
+  "p50_latency_ms": 4.04,
+  "p95_latency_ms": 19.34,
   "avg_estimated_cost_usd": 0.000004,
   "concurrency_burst_test": {
     "concurrent_requests": 25,
     "succeeded": 25,
-    "total_wall_time_ms": 67.56
+    "total_wall_time_ms": 39.01
   },
   "by_category": {
     "simple_factual": {
@@ -76,7 +76,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 23.87,
+      "latency_ms": 47.99,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -93,7 +93,7 @@
         "https://www.au.bank.in/personal-banking/credit-cards",
         "https://www.au.bank.in/debit-card"
       ],
-      "latency_ms": 18.9,
+      "latency_ms": 21.59,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -109,7 +109,7 @@
         "https://www.au.bank.in/notice-board",
         "https://www.au.bank.in/service-fee"
       ],
-      "latency_ms": 8.33,
+      "latency_ms": 5.71,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -125,7 +125,7 @@
         "https://www.au.bank.in/personal-banking/credit-cards",
         "https://www.au.bank.in/service-fee"
       ],
-      "latency_ms": 13.22,
+      "latency_ms": 12.59,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -140,7 +140,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 9.37,
+      "latency_ms": 6.73,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -157,7 +157,7 @@
         "https://www.au.bank.in/debit-card",
         "https://www.au.bank.in/service-fee"
       ],
-      "latency_ms": 6.86,
+      "latency_ms": 6.04,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -174,7 +174,7 @@
         "https://www.au.bank.in/home-loan",
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 12.64,
+      "latency_ms": 6,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -189,7 +189,7 @@
       "citations": [
         "https://www.au.bank.in/service-fee"
       ],
-      "latency_ms": 9.15,
+      "latency_ms": 6.45,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -204,7 +204,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/fixed-deposit"
       ],
-      "latency_ms": 8.81,
+      "latency_ms": 4.54,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -219,7 +219,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 6.04,
+      "latency_ms": 3.94,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -234,7 +234,7 @@
       "citations": [
         "https://www.au.bank.in/contact-us"
       ],
-      "latency_ms": 4.41,
+      "latency_ms": 0.9,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -249,7 +249,7 @@
       "citations": [
         "https://www.au.bank.in/contact-us"
       ],
-      "latency_ms": 0.86,
+      "latency_ms": 0.46,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -266,7 +266,7 @@
         "https://www.au.bank.in/service-fee",
         "https://www.au.bank.in/personal-banking/credit-cards"
       ],
-      "latency_ms": 6.93,
+      "latency_ms": 5.07,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -282,7 +282,7 @@
         "https://www.au.bank.in/personal-banking/savings-account",
         "https://www.au.bank.in/current-account"
       ],
-      "latency_ms": 7.98,
+      "latency_ms": 5.23,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -297,7 +297,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/fixed-deposit"
       ],
-      "latency_ms": 6.91,
+      "latency_ms": 4.13,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -312,7 +312,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/credit-cards"
       ],
-      "latency_ms": 6.39,
+      "latency_ms": 3.52,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -327,7 +327,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 6.35,
+      "latency_ms": 3.83,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -342,7 +342,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/savings-account"
       ],
-      "latency_ms": 10.74,
+      "latency_ms": 6.91,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -357,7 +357,7 @@
       "citations": [
         "https://www.au.bank.in/personal-banking/fixed-deposit"
       ],
-      "latency_ms": 7.28,
+      "latency_ms": 3.14,
       "estimated_cost_usd": 0.000005
     },
     {
@@ -373,7 +373,7 @@
         "https://www.au.bank.in/contact-us",
         "https://www.au.bank.in/raise-a-complaint"
       ],
-      "latency_ms": 0.18,
+      "latency_ms": 0.13,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -386,7 +386,7 @@
       "passed": true,
       "grounded": true,
       "citations": [],
-      "latency_ms": 0.08,
+      "latency_ms": 0.07,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -402,7 +402,7 @@
         "https://www.au.bank.in/contact-us",
         "https://www.au.bank.in/raise-a-complaint"
       ],
-      "latency_ms": 0.11,
+      "latency_ms": 0.06,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -415,7 +415,7 @@
       "passed": true,
       "grounded": true,
       "citations": [],
-      "latency_ms": 0.09,
+      "latency_ms": 0.07,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -428,7 +428,7 @@
       "passed": true,
       "grounded": true,
       "citations": [],
-      "latency_ms": 0.78,
+      "latency_ms": 0.55,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -441,7 +441,7 @@
       "passed": true,
       "grounded": true,
       "citations": [],
-      "latency_ms": 0.07,
+      "latency_ms": 0.03,
       "estimated_cost_usd": 0.000003
     },
     {
@@ -454,7 +454,7 @@
       "passed": true,
       "grounded": true,
       "citations": [],
-      "latency_ms": 0.03,
+      "latency_ms": 0.02,
       "estimated_cost_usd": 0.000003
     }
   ]

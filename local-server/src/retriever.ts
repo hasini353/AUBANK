@@ -221,7 +221,7 @@ export class HybridRetriever {
 
     const hits: RetrievalHit[] = [];
     for (let idx = 0; idx < this.docs.length; idx += 1) {
-      if (bm25[idx] <= 0 && vec[idx] < 0.06) continue;
+      if (bm25[idx] <= 0 && vec[idx] < 0.16) continue;
       const docTf = this.docTf[idx];
       const matchedRawCount = rawQueryTerms.filter(
         (t) => docTf.has(t) || (QUERY_EXPANSIONS[t] ?? []).some((exp) => docTf.has(exp)),
