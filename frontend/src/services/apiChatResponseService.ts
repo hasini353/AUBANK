@@ -41,6 +41,7 @@ const OUT_OF_SCOPE_PATTERNS = [
 
 export interface ExtendedChatQueryRequest extends ChatQueryRequest {
   preferredLanguage?: SupportedLanguage | 'AUTO';
+  requestedDate?: string | null;
 }
 
 interface BackendCitationDTO {
@@ -344,6 +345,7 @@ export const apiChatResponseService: ChatResponseService & {
           query: request.query,
           conversation_id: request.conversationId,
           preferred_language: request.preferredLanguage ?? 'AUTO',
+          requested_date: request.requestedDate ?? null,
           attachment_names: request.attachmentNames ?? [],
         }),
       });

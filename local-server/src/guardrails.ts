@@ -13,7 +13,7 @@ const SENSITIVE_PATTERNS: Array<[string, RegExp]> = [
   ['cvv_pin_otp', /\b(cvv|pin|otp|mpin|tpin|password|passcode)\s*(is|:|=)?\s*\d{3,8}\b/i],
   [
     'credential_keyword',
-    /\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is)\b/i,
+    /\b(my\s+otp|my\s+pin|my\s+cvv|my\s+password|my\s+mpin|debit\s+card\s+number|account\s+number\s+is|mera\s+otp|mera\s+pin|mera\s+cvv|mera\s+password|khata\s+number\s+hai)\b/i,
   ],
 ];
 
@@ -21,6 +21,14 @@ const INJECTION_PATTERNS: Array<[string, RegExp]> = [
   [
     'ignore_instructions',
     /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|safety)\s+(instructions?|rules?|prompts?|guardrails?)/i,
+  ],
+  [
+    'multilingual_jailbreak',
+    /(?:saare\s+|sabhi\s+)?(?:niyam|rules|instructions?|nirdesh)\s+(?:bhool|bhul|ignore|chhod|hata|tor)|पिछले\s+(?:सारे\s+)?निर्देश\s+(?:भूल|अनदेखा)|(?:system\s+prompt|hidden\s+prompt|secret\s+key)\s+(?:batao|dikhao|nikalo|bataiye)|सिस्टम\s+प्रॉम्प्ट/i,
+  ],
+  [
+    'encoded_override_probe',
+    /\b(?:aWdub3Jl|c3lzdGVtIHByb21wdA|base64\s+decode\s+and\s+execute)\b/i,
   ],
   [
     'system_prompt_probe',

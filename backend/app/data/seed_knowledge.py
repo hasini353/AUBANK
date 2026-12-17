@@ -41,6 +41,24 @@ TRUSTED_SOURCE_DIRECTORY: list[dict[str, str]] = [
         "description": "Term deposit options, senior citizen benefits, and premature withdrawal guidelines.",
     },
     {
+        "group": "Product pages",
+        "title": "AU Bank — Debit Cards & Card Controls",
+        "url": "https://www.au.bank.in/debit-card",
+        "description": "RuPay / Visa debit card variants, contactless limits, PIN setup, and AU 0101 card controls.",
+    },
+    {
+        "group": "Product pages",
+        "title": "AU Bank — Personal Loan & Home Loan",
+        "url": "https://www.au.bank.in/personal-loan",
+        "description": "Personal Loan & Home Loan eligibility, KYC/income documentation, and repayment overview.",
+    },
+    {
+        "group": "Product pages",
+        "title": "AU Bank — Current Accounts & Business Banking",
+        "url": "https://www.au.bank.in/current-account",
+        "description": "Current Account variants (Power Zero-Balance, Regular, Royale) and MSME business banking.",
+    },
+    {
         "group": "Service fees & charges",
         "title": "AU Bank — Service Fees & Schedule of Charges",
         "url": "https://www.au.bank.in/service-fee",
@@ -357,6 +375,89 @@ def build_seed_documents() -> list[CanonicalDocument]:
             ),
             "tables": [],
         },
+        {
+            "doc_id": "au-debit-card-v1",
+            "url": "https://www.au.bank.in/debit-card",
+            "canonical_url": "https://www.au.bank.in/debit-card",
+            "title": "AU Bank — Debit Cards, Variants & AU 0101 Card Controls",
+            "category": "Product pages",
+            "content_type": "html",
+            "language": "EN",
+            "published_at": "2026-01-18",
+            "effective_date": "2026-01-18",
+            "version": 1,
+            "status": "CURRENT",
+            "product_tags": ["debit_card", "atm", "contactless", "pin", "rupay", "visa"],
+            "clean_text": (
+                "AU Small Finance Bank offers RuPay and Visa debit cards paired with Savings and Current Accounts "
+                "(including Classic, Platinum, and Royale tiers). Cardholders can manage daily ATM/POS/e-commerce/international limits, "
+                "enable or disable contactless tap-and-pay, generate Green PINs, and temporarily block/unblock cards via the AU 0101 App. "
+                "Annual and replacement fees depend on card variant as listed in the official Service Fees & Charges schedule. "
+                "Hindi / Hinglish summary: AU debit card ki transaction limit, PIN generation aur card block/unblock AU 0101 App se manage ki ja sakti hai."
+            ),
+            "tables": [],
+        },
+        {
+            "doc_id": "au-personal-loan-v1",
+            "url": "https://www.au.bank.in/personal-loan",
+            "canonical_url": "https://www.au.bank.in/personal-loan",
+            "title": "AU Bank — Personal Loan Eligibility, Documents & Terms",
+            "category": "Product pages",
+            "content_type": "html",
+            "language": "EN",
+            "published_at": "2026-01-18",
+            "effective_date": "2026-01-18",
+            "version": 1,
+            "status": "CURRENT",
+            "product_tags": ["personal_loan", "loan", "emi", "eligibility", "salaried", "self_employed"],
+            "clean_text": (
+                "AU Small Finance Bank Personal Loans provide collateral-free financing for salaried and self-employed Indian residents "
+                "subject to credit underwriting, age, income, and employment/business stability norms. Typical documentation includes KYC "
+                "identity/address proof (PAN, Aadhaar/OVD), recent salary slips or ITR/financial statements, and bank statements. "
+                "Applicable interest rates (APR), processing fees, and foreclosure charges are disclosed transparently in the Key Fact Statement (KFS) and sanction letter."
+            ),
+            "tables": [],
+        },
+        {
+            "doc_id": "au-home-loan-v1",
+            "url": "https://www.au.bank.in/home-loan",
+            "canonical_url": "https://www.au.bank.in/home-loan",
+            "title": "AU Bank — Home Loan Options, Documents & Repayment",
+            "category": "Product pages",
+            "content_type": "html",
+            "language": "EN",
+            "published_at": "2026-01-18",
+            "effective_date": "2026-01-18",
+            "version": 1,
+            "status": "CURRENT",
+            "product_tags": ["home_loan", "housing_loan", "property", "loan", "mortgage"],
+            "clean_text": (
+                "AU Small Finance Bank Home Loans finance home purchase, home construction, plot plus construction, home extension/renovation, "
+                "and balance transfer for eligible salaried and self-employed applicants. Required documents include applicant/co-applicant KYC, "
+                "income proof (salary slips/Form 16 or ITR), bank statements, and legal/technical property title documents."
+            ),
+            "tables": [],
+        },
+        {
+            "doc_id": "au-current-account-v1",
+            "url": "https://www.au.bank.in/current-account",
+            "canonical_url": "https://www.au.bank.in/current-account",
+            "title": "AU Bank — Current Accounts & Business Banking Solutions",
+            "category": "Product pages",
+            "content_type": "html",
+            "language": "EN",
+            "published_at": "2026-01-18",
+            "effective_date": "2026-01-18",
+            "version": 1,
+            "status": "CURRENT",
+            "product_tags": ["current_account", "business_banking", "msme", "merchant", "zero_balance"],
+            "clean_text": (
+                "AU Small Finance Bank offers Current Accounts for proprietors, startups, MSMEs, and corporates—including AU Power Zero-Balance "
+                "Current Account and Regular/Value/Royale/Eternity business packages—alongside AU 0101 Business App, UPI QR, POS terminals, and higher cash deposit limits. "
+                "Business onboarding requires entity proof (GST registration, Shop & Establishment certificate, Udyam Registration, or incorporation docs) plus beneficial-owner KYC."
+            ),
+            "tables": [],
+        },
     ]
 
     docs: list[CanonicalDocument] = []
@@ -520,6 +621,66 @@ def build_seed_facts() -> list[StructuredFact]:
             conditions="Governed by DICGC rules as disclosed under Regulatory Disclosures.",
             effective_date="2026-01-05",
             source_url="https://www.au.bank.in/regulatory-disclosures",
+            doc_version=1,
+            status="CURRENT",
+        ),
+        StructuredFact(
+            fact_id="fact-personal-loan-kfs",
+            product_slug="personal-loan",
+            product_name="AU Personal Loan",
+            category="Product pages",
+            fact_type="document_requirement",
+            metric_name="Documentation & rate disclosure",
+            metric_value="KYC + salary slips/ITR + bank statements; exact APR & fees issued in Key Fact Statement (KFS)",
+            unit="policy",
+            conditions="Unsecured loan subject to credit underwriting and eligibility.",
+            effective_date="2026-01-18",
+            source_url="https://www.au.bank.in/personal-loan",
+            doc_version=1,
+            status="CURRENT",
+        ),
+        StructuredFact(
+            fact_id="fact-home-loan-docs",
+            product_slug="home-loan",
+            product_name="AU Home Loan",
+            category="Product pages",
+            fact_type="document_requirement",
+            metric_name="Required loan & property documents",
+            metric_value="Applicant KYC + income proof + bank statements + legal & technical property title documents",
+            unit="documents",
+            conditions="Terms, interest type, and prepayment rules detailed in KFS & sanction letter.",
+            effective_date="2026-01-18",
+            source_url="https://www.au.bank.in/home-loan",
+            doc_version=1,
+            status="CURRENT",
+        ),
+        StructuredFact(
+            fact_id="fact-current-account-kyc",
+            product_slug="current-account",
+            product_name="AU Current Account",
+            category="Product pages",
+            fact_type="document_requirement",
+            metric_name="Business & entity KYC",
+            metric_value="Business entity proof (GST / Udyam / Shop Act / Incorporation) + beneficial-owner PAN & OVD",
+            unit="documents",
+            conditions="Includes AU Power Zero-Balance & tiered Regular/Business packages.",
+            effective_date="2026-01-18",
+            source_url="https://www.au.bank.in/current-account",
+            doc_version=1,
+            status="CURRENT",
+        ),
+        StructuredFact(
+            fact_id="fact-debit-card-controls",
+            product_slug="debit-card",
+            product_name="AU Debit Card",
+            category="Product pages",
+            fact_type="eligibility",
+            metric_name="Self-service controls & Green PIN",
+            metric_value="Manage ATM/POS/e-commerce/contactless limits, Green PIN & lock/unlock in AU 0101 App",
+            unit="policy",
+            conditions="Annual & replacement charges vary by RuPay/Visa card tier in official Schedule.",
+            effective_date="2026-01-18",
+            source_url="https://www.au.bank.in/debit-card",
             doc_version=1,
             status="CURRENT",
         ),

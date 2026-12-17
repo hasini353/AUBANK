@@ -27,6 +27,7 @@ function formatCurrentTime(): string {
 
 export function useConversations(
   preferredLanguage: SupportedLanguage | 'AUTO' = 'AUTO',
+  requestedDate: string | null = null,
   responseService: ChatResponseService & {
     generateResponse(
       request: ExtendedChatQueryRequest,
@@ -88,6 +89,7 @@ export function useConversations(
           conversationId,
           attachmentNames,
           preferredLanguage,
+          requestedDate,
           signal: controller.signal,
         });
 
@@ -143,7 +145,7 @@ export function useConversations(
         );
       }
     },
-    [preferredLanguage, responseService],
+    [preferredLanguage, requestedDate, responseService],
   );
 
   const submitQuestion = useCallback(

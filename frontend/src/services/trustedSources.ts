@@ -45,6 +45,33 @@ export const TRUSTED_AU_BANK_SOURCES: readonly TrustedSourceEntry[] = [
     effectiveDate: '2026-01-20',
   },
   {
+    id: 'au-debit-card',
+    group: 'Product pages',
+    title: 'AU Bank — Debit Cards & Card Controls',
+    url: 'https://www.au.bank.in/debit-card',
+    description:
+      'RuPay / Visa debit card variants, contactless limits, Green PIN setup, and AU 0101 controls.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-personal-loan',
+    group: 'Product pages',
+    title: 'AU Bank — Personal Loan & Home Loan',
+    url: 'https://www.au.bank.in/personal-loan',
+    description:
+      'Loan eligibility, KYC/income/property documentation, and Key Fact Statement (KFS) terms.',
+    effectiveDate: '2026-01-18',
+  },
+  {
+    id: 'au-current-account',
+    group: 'Product pages',
+    title: 'AU Bank — Current Accounts & Business Banking',
+    url: 'https://www.au.bank.in/current-account',
+    description:
+      'Business transactional accounts (AU Power Zero-Balance, Regular, Royale) and MSME solutions.',
+    effectiveDate: '2026-01-18',
+  },
+  {
     id: 'au-service-fee',
     group: 'Service fees & charges',
     title: 'AU Bank — Service Fees & Schedule of Charges',

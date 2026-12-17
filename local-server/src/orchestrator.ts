@@ -127,6 +127,57 @@ export class LocalCompassOrchestrator {
     this.cache.clear();
   }
 
+  private async tryGenerateWithOllama(
+    query: string,
+    language: SupportedLanguage,
+    hits: RetrievalHit[],
+    facts: StructuredFact[],
+  ): Promise<string | null> {
+    if (this.config.llmProvider !== 'ollama') return null;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 6000);
+      const evidence = hits
+        .slice(0, 3)
+        .map(
+          (h, i) =>
+            `[DOC ${i + 1}] ${h.document.title} (${h.document.canonical_url}, effective ${h.document.effective_date}): ${h.document.clean_text.slice(0, 900)}`,
+        )
+        .join('\n');
+      const factLines = facts
+        .slice(0, 4)
+        .map((f) => `- ${f.product_name} | ${f.metric_name}: ${f.metric_value} (${f.effective_date})`)
+        .join('\n');
+
+      const resp = await fetch(`${this.config.ollamaBaseUrl.replace(/\/$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: this.config.ollamaModel,
+          stream: false,
+          options: { num_predict: this.config.maxOutputTokens, temperature: 0.1 },
+          messages: [
+            {
+              role: 'system',
+              content: `You are AU Compass for AU Small Finance Bank. Answer ONLY from the provided evidence and facts in ${language}. Never invent fees, rates, or perform transactions.`,
+            },
+            {
+              role: 'user',
+              content: `Question: ${query}\n\nEvidence:\n${evidence}\n\nFacts:\n${factLines || 'None'}`,
+            },
+          ],
+        }),
+      });
+      clearTimeout(timeout);
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { message?: { content?: string } };
+      return data.message?.content?.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
   private buildCitations(hits: RetrievalHit[]): SourceCitation[] {
     const seen = new Set<string>();
     const out: SourceCitation[] = [];
@@ -503,18 +554,28 @@ export class LocalCompassOrchestrator {
 
     const topDoc = hits[0].document;
     const preCheck = this.verifyGrounding('', hits, facts, []);
+    const ollamaText = await this.tryGenerateWithOllama(
+      guard.redactedQuery,
+      responseLang,
+      hits,
+      facts,
+    );
+    const activeProvider = ollamaText ? 'ollama' : this.config.llmProvider;
+
     const blocks: AssistantSectionBlock[] = [
       {
         type: 'paragraph',
-        text: languageIntro(responseLang, topDoc.title, plan.isPersonalizedAdvice),
+        text:
+          ollamaText ??
+          languageIntro(responseLang, topDoc.title, plan.isPersonalizedAdvice),
       },
     ];
 
     const summaryBullets = hits
-      .slice(0, 2)
+      .slice(0, plan.route === 'hybrid' ? 3 : 2)
       .map((h) => `${h.matchedSnippet} (Effective: ${h.document.effective_date})`);
 
-    if (summaryBullets.length > 0) {
+    if (!ollamaText && summaryBullets.length > 0) {
       blocks.push({
         type: 'heading',
         text: responseLang === 'HI' ? 'मुख्य बिंदु (आधिकारिक स्रोत से)' : 'Key Verified Details',
@@ -548,6 +609,26 @@ export class LocalCompassOrchestrator {
           rows: tbl.rows,
         });
       }
+    } else if (plan.route === 'hybrid' && hits.length >= 2) {
+      // Dynamic multi-document comparison table fusion
+      blocks.push({
+        type: 'table',
+        caption: 'Cross-Page Evidence Comparison',
+        headers: ['Official Source', 'Category', 'Effective Date', 'Verified Summary'],
+        rows: hits.slice(0, 3).map((h) => [
+          h.document.title,
+          h.document.category,
+          h.document.effective_date,
+          h.matchedSnippet,
+        ]),
+      });
+    }
+
+    if (req.attachment_names && req.attachment_names.length > 0) {
+      blocks.push({
+        type: 'paragraph',
+        text: `Attachment note: ${req.attachment_names.join(', ')} — AU Compass answers strictly from approved public AU Bank pages and does not parse private customer documents in public chat.`,
+      });
     }
 
     if (preCheck.has_conflict_warning) {
@@ -557,7 +638,9 @@ export class LocalCompassOrchestrator {
       });
     }
 
-    const plainText = [...summaryBullets, ...facts.slice(0, 3).map((f) => f.metric_value)].join(' ');
+    const plainText = ollamaText
+      ? ollamaText
+      : [...summaryBullets, ...facts.slice(0, 3).map((f) => f.metric_value)].join(' ');
     const safeOut = validateOutputSafety(plainText);
     const verification = this.verifyGrounding(plainText, hits, facts, safeOut.flags);
     const citations = this.buildCitations(hits.slice(0, 3));
@@ -577,7 +660,7 @@ export class LocalCompassOrchestrator {
     const outputTokens = Math.max(1, plainText.split(/\s+/).length);
     const latencyMs = Number((performance.now() - startMs).toFixed(2));
     const costUsd = estimateInteractionCostUsd(
-      this.config.llmProvider,
+      activeProvider,
       inputTokens,
       outputTokens,
       true,
@@ -595,7 +678,7 @@ export class LocalCompassOrchestrator {
         ? `Verified against ${citations.length} official AU Bank source(s)`
         : 'Partial evidence match — verify against official schedule',
       verification_note:
-        `Effective date checked (${topDoc.effective_date}) · Provider: ${this.config.llmProvider}` +
+        `Effective date checked (${topDoc.effective_date}) · Provider: ${activeProvider}` +
         (verification.has_conflict_warning
           ? ` · Conflict notice: ${verification.conflict_details}`
           : ''),

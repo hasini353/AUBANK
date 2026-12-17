@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Calendar,
   Check,
   ChevronDown,
   Languages,
@@ -26,6 +27,8 @@ const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
 export interface NavbarProps {
   selectedLanguage: SupportedLanguage;
   onSelectLanguage: (lang: SupportedLanguage) => void;
+  requestedDate: string | null;
+  onChangeRequestedDate: (date: string | null) => void;
   onOpenSourcesAndOps: () => void;
   onOpenMobileSidebar: () => void;
 }
@@ -33,6 +36,8 @@ export interface NavbarProps {
 export function Navbar({
   selectedLanguage,
   onSelectLanguage,
+  requestedDate,
+  onChangeRequestedDate,
   onOpenSourcesAndOps,
   onOpenMobileSidebar,
 }: NavbarProps) {
@@ -163,6 +168,24 @@ export function Navbar({
             })}
           </div>
         </div>
+
+        <button
+          type="button"
+          className={`lang-switcher__trigger${
+            requestedDate ? ' lang-switcher__trigger--open' : ''
+          }`}
+          aria-pressed={Boolean(requestedDate)}
+          aria-label="Toggle effective schedule date"
+          title="Switch between Current 2026 Schedule (v2) and Historical 2025-06-01 Schedule (v1 SUPERSEDED)"
+          onClick={() =>
+            onChangeRequestedDate(requestedDate ? null : '2025-06-01')
+          }
+        >
+          <Calendar size={15} strokeWidth={2} aria-hidden="true" />
+          <span className="lang-switcher__code">
+            {requestedDate ? '2025 (v1)' : 'Current (v2)'}
+          </span>
+        </button>
 
         <button
           type="button"

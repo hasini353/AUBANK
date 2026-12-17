@@ -8,6 +8,7 @@ import type {
   ConflictRecord,
   CrawlFailure,
   CrawlStatusResponse,
+  DocumentTable,
   StructuredFact,
 } from './types.js';
 
@@ -59,15 +60,57 @@ export function isExcludedUrl(rawUrl: string): boolean {
   }
 }
 
-function stripHtml(html: string): { title: string; cleanText: string } {
+function extractTablesFromHtml(html: string): DocumentTable[] {
+  const tables: DocumentTable[] = [];
+  const tableMatches = html.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/gi);
+  for (const match of tableMatches) {
+    const inner = match[1];
+    const headers: string[] = [];
+    for (const th of inner.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)) {
+      headers.push(th[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    }
+    const rows: string[][] = [];
+    for (const tr of inner.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells: string[] = [];
+      for (const td of tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)) {
+        cells.push(td[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      }
+      if (cells.length > 0) rows.push(cells);
+    }
+    if (headers.length > 0 || rows.length > 0) {
+      tables.push({ caption: null, headers, rows });
+    }
+  }
+  return tables;
+}
+
+function inferCategory(url: string, title: string): string {
+  const combined = `${url} ${title}`.toLowerCase();
+  if (combined.includes('service-fee') || combined.includes('charge') || combined.includes('tariff')) {
+    return 'Service fees & charges';
+  }
+  if (combined.includes('notice') || combined.includes('regulatory-update')) {
+    return 'Notice board & regulatory updates';
+  }
+  if (combined.includes('disclosure') || combined.includes('privacy') || combined.includes('policy')) {
+    return 'Policies & disclosures';
+  }
+  if (combined.includes('contact') || combined.includes('complaint') || combined.includes('support') || combined.includes('faq')) {
+    return 'FAQs & support';
+  }
+  return 'Product pages';
+}
+
+function stripHtml(html: string): { title: string; cleanText: string; tables: DocumentTable[] } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : 'AU Bank Public Page';
+  const tables = extractTablesFromHtml(html);
   const noScripts = html
     .replace(/<(script|style|noscript|nav|footer|aside)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return { title, cleanText: sanitizeKnowledgeText(noScripts) };
+  return { title, cleanText: sanitizeKnowledgeText(noScripts), tables };
 }
 
 export class LocalKnowledgeAndSessionStore {
@@ -116,16 +159,30 @@ export class LocalKnowledgeAndSessionStore {
   }
 
   private loadOrSeed(): void {
+    const seedDocs = buildSeedDocuments();
     if (fs.existsSync(this.docsFile)) {
       this.docs = JSON.parse(fs.readFileSync(this.docsFile, 'utf8')) as CanonicalDocument[];
+      const existingIds = new Set(this.docs.map((d) => d.doc_id));
+      for (const sd of seedDocs) {
+        if (!existingIds.has(sd.doc_id)) {
+          this.docs.push(sd);
+        }
+      }
     } else {
-      this.docs = buildSeedDocuments();
+      this.docs = seedDocs;
     }
 
+    const seedFacts = buildSeedFacts();
     if (fs.existsSync(this.factsFile)) {
       this.facts = JSON.parse(fs.readFileSync(this.factsFile, 'utf8')) as StructuredFact[];
+      const existingFactIds = new Set(this.facts.map((f) => f.fact_id));
+      for (const sf of seedFacts) {
+        if (!existingFactIds.has(sf.fact_id)) {
+          this.facts.push(sf);
+        }
+      }
     } else {
-      this.facts = buildSeedFacts();
+      this.facts = seedFacts;
     }
 
     if (fs.existsSync(this.conflictsFile)) {
@@ -157,10 +214,74 @@ export class LocalKnowledgeAndSessionStore {
     );
   }
 
+  private extractAndDetectConflicts(doc: CanonicalDocument): void {
+    const slug = doc.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40) || 'au-product';
+
+    for (const tbl of doc.tables) {
+      for (const row of tbl.rows) {
+        if (row.length < 2) continue;
+        const metricName = row[0].trim();
+        const metricValue = row[1].trim();
+        if (!metricName || !metricValue) continue;
+        const factId = `ext-${crypto.createHash('md5').update(`${doc.canonical_url}::${metricName}`).digest('hex').slice(0, 10)}`;
+        const candidate: StructuredFact = {
+          fact_id: factId,
+          product_slug: slug,
+          product_name: doc.title,
+          category: doc.category,
+          fact_type: metricName.toLowerCase().includes('fee') || metricName.toLowerCase().includes('charge') ? 'fee' : 'eligibility',
+          metric_name: metricName,
+          metric_value: metricValue,
+          unit: metricValue.includes('₹') ? 'INR' : 'policy',
+          conditions: row[2] ?? `Extracted from ${doc.title}`,
+          effective_date: doc.effective_date,
+          source_url: doc.canonical_url,
+          doc_version: doc.version,
+          status: 'CURRENT',
+        };
+
+        const existingIdx = this.facts.findIndex((f) => f.fact_id === factId);
+        if (existingIdx >= 0) {
+          this.facts[existingIdx] = candidate;
+        } else {
+          this.facts.push(candidate);
+        }
+
+        // Dynamic active-source conflict detection across distinct canonical URLs
+        const competing = this.facts.filter(
+          (f) =>
+            f.status === 'CURRENT' &&
+            f.source_url !== doc.canonical_url &&
+            f.metric_name.toLowerCase() === metricName.toLowerCase() &&
+            f.metric_value.toLowerCase() !== metricValue.toLowerCase(),
+        );
+        for (const other of competing) {
+          const conflictId = `conflict-${crypto.createHash('md5').update([metricName.toLowerCase(), doc.canonical_url, other.source_url].sort().join('|')).digest('hex').slice(0, 10)}`;
+          if (!this.conflicts.some((c) => c.conflict_id === conflictId)) {
+            this.conflicts.push({
+              conflict_id: conflictId,
+              product_slug: slug,
+              metric_name: metricName,
+              values: [other.metric_value, metricValue],
+              source_urls: [other.source_url, doc.canonical_url],
+              detected_at: new Date().toISOString(),
+              resolution_status: 'UNRESOLVED',
+            });
+          }
+        }
+      }
+    }
+  }
+
   upsertDocument(incoming: CanonicalDocument): 'created' | 'unchanged' | 'updated_version' {
     const sameUrl = this.docs.filter((d) => d.canonical_url === incoming.canonical_url);
     if (sameUrl.length === 0) {
       this.docs.push(incoming);
+      this.extractAndDetectConflicts(incoming);
       this.persist();
       return 'created';
     }
@@ -173,12 +294,14 @@ export class LocalKnowledgeAndSessionStore {
     for (const d of sameUrl) {
       if (d.status === 'CURRENT') d.status = 'SUPERSEDED';
     }
-    this.docs.push({
+    const nextDoc: CanonicalDocument = {
       ...incoming,
       version: latest.version + 1,
       doc_id: `${incoming.doc_id}-v${latest.version + 1}`,
       status: 'CURRENT',
-    });
+    };
+    this.docs.push(nextDoc);
+    this.extractAndDetectConflicts(nextDoc);
     this.persist();
     return 'updated_version';
   }
@@ -300,7 +423,7 @@ export class LocalKnowledgeAndSessionStore {
       const syntheticUrl = `https://www.au.bank.in/${rel}`;
       try {
         const raw = fs.readFileSync(filePath, 'utf8');
-        const { title, cleanText } = stripHtml(raw);
+        const { title, cleanText, tables } = stripHtml(raw);
         if (cleanText.length < 20) continue;
         const hash = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
         if (seenHashes.has(hash)) {
@@ -314,7 +437,7 @@ export class LocalKnowledgeAndSessionStore {
           url: syntheticUrl,
           canonical_url: syntheticUrl,
           title,
-          category: 'Product pages',
+          category: inferCategory(syntheticUrl, title),
           content_type: 'html',
           language: 'EN',
           published_at: today,
@@ -324,7 +447,7 @@ export class LocalKnowledgeAndSessionStore {
           version: 1,
           status: 'CURRENT',
           clean_text: cleanText.slice(0, 12000),
-          tables: [],
+          tables,
           product_tags: [],
         });
         indexed += 1;
