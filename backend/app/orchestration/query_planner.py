@@ -17,8 +17,14 @@ FOLLOW_UP_PRONOUNS = re.compile(
     re.IGNORECASE,
 )
 
+STANDALONE_TOPIC_RE = re.compile(
+    r"\b(savings|current|credit|debit|card|cards|zenith|lit|loan|loans|home|personal|fd|fixed|deposit|deposits|dicgc|privacy|disclosure|complaint|grievance|schedule|charges|fees|neft|rtgs|imps|amb|aqb|mitc|vkyc|kyc|khata|karz|vyapar)\b",
+    re.IGNORECASE,
+)
+
 OUT_OF_SCOPE_PATTERNS = [
     re.compile(r"\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b", re.IGNORECASE),
+    re.compile(r"\b(instagram|facebook|whatsapp|youtube|netflix|spotify|tiktok|snapchat|gmail|quantum|physics|poem|poetry|essay|celebrity|politics|election)\b", re.IGNORECASE),
     re.compile(r"\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b", re.IGNORECASE),
 ]
 
@@ -54,8 +60,12 @@ def plan_query(
     resolved = normalized_query
     used_context = False
 
+    is_short_ambiguous = (
+        len(raw_query.split()) <= 4 and not STANDALONE_TOPIC_RE.search(normalized_query)
+    )
+
     if session.last_topic_summary and (
-        FOLLOW_UP_PRONOUNS.search(raw_query) or len(raw_query.split()) <= 4
+        FOLLOW_UP_PRONOUNS.search(raw_query) or is_short_ambiguous
     ):
         tags = " ".join(session.last_product_tags).replace("_", " ")
         resolved = f"{normalized_query} {session.last_topic_summary} {tags}".strip()

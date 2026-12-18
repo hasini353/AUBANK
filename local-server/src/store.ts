@@ -101,6 +101,23 @@ function inferCategory(url: string, title: string): string {
   return 'Product pages';
 }
 
+function parseSitemapXml(xmlText: string): { pageUrls: string[]; childSitemaps: string[] } {
+  const pageUrls: string[] = [];
+  const childSitemaps: string[] = [];
+  const isIndex = /<(?:\w+:)?sitemapindex\b/i.test(xmlText);
+  const locMatches = xmlText.matchAll(/<(?:\w+:)?loc[^>]*>([\s\S]*?)<\/(?:\w+:)?loc>/gi);
+  for (const m of locMatches) {
+    const loc = m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
+    if (!loc) continue;
+    if (isIndex) {
+      childSitemaps.push(loc);
+    } else {
+      pageUrls.push(loc);
+    }
+  }
+  return { pageUrls, childSitemaps };
+}
+
 function stripHtml(html: string): { title: string; cleanText: string; tables: DocumentTable[] } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : 'AU Bank Public Page';
@@ -477,6 +494,180 @@ export class LocalKnowledgeAndSessionStore {
       urls_skipped_excluded: 0,
       redirects_resolved: 0,
       duplicates_collapsed: duplicates,
+      stale_documents: this.countStaleDocuments(),
+      unresolved_conflicts: this.conflicts.length,
+      failures,
+    };
+    return this.getCrawlStatus();
+  }
+
+  async refreshLiveSitemap(options: {
+    trigger: 'admin_manual' | 'scheduled_24h';
+    allowedDomains: string[];
+    sitemapUrl?: string;
+    maxUrls?: number;
+  }): Promise<CrawlStatusResponse> {
+    const started = new Date();
+    const jobId = `crawl-${crypto.randomBytes(4).toString('hex')}`;
+    const targetSitemap = options.sitemapUrl?.trim() || 'https://www.au.bank.in/sitemap.xml';
+    const maxUrls = Math.min(Math.max(1, options.maxUrls ?? 500), 5000);
+
+    if (!isApprovedUrl(targetSitemap, options.allowedDomains)) {
+      throw new Error(`Sitemap URL host is not in allowed domains: ${targetSitemap}`);
+    }
+
+    const discoveredUrls: string[] = [];
+    const failures: CrawlFailure[] = [];
+    let skippedExcluded = 0;
+    let redirectsResolved = 0;
+    let duplicatesCollapsed = 0;
+    let indexed = 0;
+
+    const fetchText = async (targetUrl: string): Promise<{ finalUrl: string; text: string; contentType: string }> => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const resp = await fetch(targetUrl, {
+          redirect: 'follow',
+          signal: controller.signal,
+          headers: { 'User-Agent': 'AU-Compass-Crawler/1.0 (+https://www.au.bank.in)' },
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const text = await resp.text();
+        return {
+          finalUrl: resp.url || targetUrl,
+          text,
+          contentType: resp.headers.get('content-type') || '',
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    try {
+      const rootXml = await fetchText(targetSitemap);
+      const { pageUrls, childSitemaps } = parseSitemapXml(rootXml.text);
+      discoveredUrls.push(...pageUrls);
+
+      for (const child of childSitemaps) {
+        if (discoveredUrls.length >= maxUrls) break;
+        if (!isApprovedUrl(child, options.allowedDomains)) continue;
+        try {
+          const childRes = await fetchText(child);
+          const parsedChild = parseSitemapXml(childRes.text);
+          discoveredUrls.push(...parsedChild.pageUrls);
+        } catch (err) {
+          failures.push({
+            url: child,
+            error: err instanceof Error ? err.message : String(err),
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }
+    } catch (err) {
+      failures.push({
+        url: targetSitemap,
+        error: err instanceof Error ? err.message : String(err),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const seenNormalized = new Set<string>();
+    const candidateUrls: string[] = [];
+    for (const rawUrl of discoveredUrls.slice(0, maxUrls)) {
+      if (!isApprovedUrl(rawUrl, options.allowedDomains) || isExcludedUrl(rawUrl)) {
+        skippedExcluded += 1;
+        continue;
+      }
+      const norm = normalizeUrl(rawUrl);
+      if (seenNormalized.has(norm)) {
+        duplicatesCollapsed += 1;
+        continue;
+      }
+      seenNormalized.add(norm);
+      candidateUrls.push(rawUrl);
+    }
+
+    const seenHashes = new Set<string>();
+    const concurrency = 8;
+    for (let i = 0; i < candidateUrls.length; i += concurrency) {
+      const batch = candidateUrls.slice(i, i + concurrency);
+      const outcomes = await Promise.allSettled(batch.map((u) => fetchText(u).then((res) => ({ rawUrl: u, ...res }))));
+      for (let idx = 0; idx < outcomes.length; idx += 1) {
+        const outcome = outcomes[idx];
+        const rawUrl = batch[idx];
+        if (outcome.status === 'rejected') {
+          failures.push({
+            url: rawUrl,
+            error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+            timestamp: new Date().toISOString(),
+          });
+          continue;
+        }
+        const { finalUrl, text, contentType } = outcome.value;
+        const normRaw = normalizeUrl(rawUrl);
+        const normFinal = normalizeUrl(finalUrl);
+        if (!isApprovedUrl(normFinal, options.allowedDomains)) {
+          skippedExcluded += 1;
+          continue;
+        }
+        if (normFinal !== normRaw) {
+          redirectsResolved += 1;
+        }
+        if (contentType.toLowerCase().includes('pdf') || normFinal.endsWith('.pdf')) {
+          // Local zero-dependency Node runtime notes PDF URLs without binary PDF parser
+          continue;
+        }
+        const { title, cleanText, tables } = stripHtml(text);
+        if (cleanText.length < 40) continue;
+        const hash = crypto.createHash('sha256').update(cleanText, 'utf8').digest('hex');
+        if (seenHashes.has(hash)) {
+          duplicatesCollapsed += 1;
+          continue;
+        }
+        seenHashes.add(hash);
+        const today = new Date().toISOString().slice(0, 10);
+        this.upsertDocument({
+          doc_id: `live-${crypto.createHash('md5').update(normFinal).digest('hex').slice(0, 10)}`,
+          url: rawUrl,
+          canonical_url: normFinal,
+          title,
+          category: inferCategory(normFinal, title),
+          content_type: 'html',
+          language: 'EN',
+          published_at: today,
+          effective_date: today,
+          crawled_at: new Date().toISOString(),
+          content_hash: hash,
+          version: 1,
+          status: 'CURRENT',
+          clean_text: cleanText.slice(0, 12000),
+          tables,
+          product_tags: [],
+        });
+        indexed += 1;
+      }
+    }
+
+    const finished = new Date();
+    this.lastCrawl = {
+      job_id: jobId,
+      status: failures.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+      trigger: options.trigger,
+      started_at: started.toISOString(),
+      finished_at: finished.toISOString(),
+      last_successful_update:
+        indexed > 0 ? finished.toISOString() : this.lastCrawl.last_successful_update,
+      next_scheduled_refresh: new Date(
+        finished.getTime() + this.crawlIntervalHours * 3600_000,
+      ).toISOString(),
+      urls_discovered: discoveredUrls.length,
+      urls_indexed: indexed,
+      urls_skipped_excluded: skippedExcluded,
+      redirects_resolved: redirectsResolved,
+      duplicates_collapsed: duplicatesCollapsed,
       stale_documents: this.countStaleDocuments(),
       unresolved_conflicts: this.conflicts.length,
       failures,

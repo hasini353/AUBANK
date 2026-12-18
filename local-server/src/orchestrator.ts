@@ -22,17 +22,46 @@ import type {
 } from './types.js';
 
 const FOLLOW_UP_PRONOUNS = /\b(it|its|that|this|those|them|same|iska|iski|iske|uska|uski|uske|isme)\b/i;
+const STANDALONE_TOPIC_RE =
+  /\b(savings|current|credit|debit|card|cards|zenith|lit|loan|loans|home|personal|fd|fixed|deposit|deposits|dicgc|privacy|disclosure|complaint|grievance|schedule|charges|fees|neft|rtgs|imps|amb|aqb|mitc|vkyc|kyc|khata|karz|vyapar)\b/i;
 const GREETING_PAT =
   /^(?:hi+|hello+|hey+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|kya\s+haal|kaise\s+ho)[!.,\s]*$/i;
+const CONVERSATIONAL_OPENER_PAT =
+  /^(?:(?:i\s+)?(?:have|got)\s+(?:a\s+)?(?:query|question|doubt)|(?:can|could|may)\s+i\s+(?:ask|have)\s+(?:a\s+)?(?:question|query)|i\s+(?:want|need)\s+(?:to\s+ask|help|some\s+help|info|information)|(?:can|could)\s+you\s+help(?:\s+me)?|help\s+me|need\s+help|(?:ek|mera)\s+(?:query|sawaal|question)\s+hai|kuch\s+(?:poochhna|puchna)\s+hai|madad\s+chahiye)[!.,?\s]*$/i;
 const COURTESY_PAT =
   /^(?:thanks?|thank\s+you|thx|dhanyawad|shukriya|ok(?:ay)?|got\s+it|bye+|goodbye)[!.,\s]*$/i;
 const OUT_OF_SCOPE_PATTERNS = [
   /\b(weather|forecast|cricket|ipl|movie|recipe|bitcoin|stock\s+tip|crypto|horoscope)\b/i,
+  /\b(instagram|facebook|whatsapp|youtube|netflix|spotify|tiktok|snapchat|gmail|quantum|physics|poem|poetry|essay|celebrity|politics|election)\b/i,
   /\b(hdfc|icici|sbi|axis\s+bank|kotak)\s+(rate|charges|account|card)\b/i,
 ];
 const COMPARISON_PAT = /\b(compare|difference|versus|vs|between|tulna|suitable\s+for\s+me)\b/i;
 const FACT_PAT =
   /\b(fee|fees|charge|charges|tariff|minimum|limit|limits|rate|penalty|documents|kyc|required|shulk|kitna)\b/i;
+const LINK_REQUEST_PAT =
+  /\b(links?|urls?|website|site|webpage|web\s*page|portal|official\s+source|apply\s+online|where\s+(?:can\s+i|to|do\s+i)\s+(?:find|check|see|apply|open|raise|contact)|kahan\s+(?:dekhein|milega|jaayein)|link\s+do)\b|लिंक|कहाँ|वेबसाइट|पोर्टल/i;
+
+function shouldDisplayCitations(
+  query: string,
+  decision: ChatResponse['decision'],
+  category: string,
+  hasConflict: boolean,
+): boolean {
+  if (decision === 'escalate' || decision === 'clarify' || hasConflict) {
+    return true;
+  }
+  if (LINK_REQUEST_PAT.test(query)) {
+    return true;
+  }
+  if (
+    decision === 'answer' &&
+    (category === 'Service fees & charges' || category === 'Policies & disclosures')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const NUMERIC_TOKEN_RE = /(?:₹\s?\d[\d,]*(?:\.\d+)?|\b\d+(?:\.\d+)?%)/g;
 
 function planQuery(normalized: string, rawQuery: string, session: SessionState): {
@@ -44,10 +73,10 @@ function planQuery(normalized: string, rawQuery: string, session: SessionState):
   let resolved = normalized;
   let usedContext = false;
 
-  if (
-    session.lastTopicSummary &&
-    (FOLLOW_UP_PRONOUNS.test(rawQuery) || rawQuery.trim().split(/\s+/).length <= 4)
-  ) {
+  const isShortAmbiguous =
+    rawQuery.trim().split(/\s+/).length <= 4 && !STANDALONE_TOPIC_RE.test(normalized);
+
+  if (session.lastTopicSummary && (FOLLOW_UP_PRONOUNS.test(rawQuery) || isShortAmbiguous)) {
     const tags = session.lastProductTags.join(' ').replaceAll('_', ' ');
     resolved = `${normalized} ${session.lastTopicSummary} ${tags}`.trim();
     usedContext = true;
@@ -69,22 +98,157 @@ function planQuery(normalized: string, rawQuery: string, session: SessionState):
   return { route: 'rag', resolvedQuery: resolved, usedContext, isPersonalizedAdvice: false };
 }
 
-function languageIntro(lang: SupportedLanguage, title: string, personalized: boolean): string {
+function formatFriendlyDate(isoDate: string): string {
+  const parsed = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return isoDate;
+  return new Date(parsed).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+const BANKING_GLOSSARY: Array<{
+  pattern: RegExp;
+  en: string;
+  hi: string;
+  hinglish: string;
+}> = [
+  {
+    pattern: /\bAMB\b/,
+    en: '**AMB (Average Monthly Balance):** Average balance across the month — it doesn’t have to stay the same every single day.',
+    hi: '**AMB (औसत मासिक शेष):** पूरे महीने का औसत बैलेंस — हर दिन एक ही राशि रखना ज़रूरी नहीं।',
+    hinglish: '**AMB (Average Monthly Balance):** Poore mahine ka average balance — har din same balance rakhna zaroori nahi.',
+  },
+  {
+    pattern: /\bAQB\b/,
+    en: '**AQB (Average Quarterly Balance):** Average daily balance calculated over 3 months.',
+    hi: '**AQB (औसत तिमाही शेष):** 3 महीने की अवधि का औसत बैलेंस।',
+    hinglish: '**AQB (Average Quarterly Balance):** 3 mahine ka average balance.',
+  },
+  {
+    pattern: /\b(?:vKYC|Video\s+KYC)\b/i,
+    en: '**Video KYC (vKYC):** A quick live video call from home to verify your ID — no branch visit needed.',
+    hi: '**Video KYC (vKYC):** घर बैठे वीडियो कॉल से पहचान सत्यापन — शाखा जाने की ज़रूरत नहीं।',
+    hinglish: '**Video KYC (vKYC):** Ghar baithe video call se verification — branch jaane ki zaroorat nahi.',
+  },
+  {
+    pattern: /\b(?:OVD|Officially\s+Valid\s+Document)\b/i,
+    en: '**OVD:** Any valid government ID like Aadhaar, Passport, Voter ID, or Driving Licence.',
+    hi: '**OVD:** सरकारी पहचान पत्र जैसे आधार, पासपोर्ट, वोटर आईडी या ड्राइविंग लाइसेंस।',
+    hinglish: '**OVD:** Sarkari ID jaise Aadhaar, Passport, Voter ID ya Driving Licence.',
+  },
+  {
+    pattern: /\bMITC\b/,
+    en: '**MITC:** A short summary sheet showing key fees, interest rates, and rules.',
+    hi: '**MITC:** मुख्य शुल्क, ब्याज और शर्तों की संक्षिप्त सूची।',
+    hinglish: '**MITC:** Main charges, interest rates aur rules ka short summary sheet.',
+  },
+  {
+    pattern: /\bKFS\b/,
+    en: '**KFS (Key Fact Statement):** A 1-page loan summary showing the exact rate, fees, and total cost before you sign.',
+    hi: '**KFS (मुख्य तथ्य विवरण):** लोन से पहले ब्याज दर, शुल्क और कुल खर्च दिखाने वाला सरल सारांश।',
+    hinglish: '**KFS:** Loan lene se pehle exact interest rate aur fees dikhane wala 1-page summary.',
+  },
+  {
+    pattern: /\bDICGC\b/,
+    en: '**DICGC:** RBI’s deposit insurance covering eligible bank deposits up to ₹5,00,000 per depositor.',
+    hi: '**DICGC:** RBI की जमा बीमा योजना जो पात्र जमा पर ₹5,00,000 तक की सुरक्षा देती है।',
+    hinglish: '**DICGC:** RBI ki deposit insurance scheme jo ₹5,00,000 tak safety deti hai.',
+  },
+  {
+    pattern: /\bNEFT\b/,
+    en: '**NEFT:** Online bank transfer with no minimum limit.',
+    hi: '**NEFT:** बिना न्यूनतम सीमा के ऑनलाइन बैंक ट्रांसफर।',
+    hinglish: '**NEFT:** Bina minimum limit ke online bank transfer.',
+  },
+  {
+    pattern: /\bRTGS\b/,
+    en: '**RTGS:** Instant high-value transfer for ₹2,00,000 and above.',
+    hi: '**RTGS:** ₹2,00,000 या उससे अधिक का तुरंत ट्रांसफर।',
+    hinglish: '**RTGS:** ₹2,00,000 ya usse zyada ka instant transfer.',
+  },
+  {
+    pattern: /\bIMPS\b/,
+    en: '**IMPS:** Instant 24×7 transfer for everyday payments.',
+    hi: '**IMPS:** 24×7 तुरंत पैसे भेजने की सुविधा।',
+    hinglish: '**IMPS:** 24x7 instant transfer suvidha.',
+  },
+];
+
+function extractRelevantTerms(text: string, lang: SupportedLanguage): string[] {
+  const items: string[] = [];
+  for (const entry of BANKING_GLOSSARY) {
+    if (entry.pattern.test(text)) {
+      items.push(lang === 'HI' ? entry.hi : lang === 'Hinglish' ? entry.hinglish : entry.en);
+      if (items.length >= 2) break;
+    }
+  }
+  return items;
+}
+
+function simplifySentence(sentence: string): string {
+  return sentence
+    .replace(/\s*\([^)]{35,}\)/g, '') // remove overly long parentheticals for readability
+    .replace(/\bKnow Your Customer\s*\(KYC\)/gi, 'KYC')
+    .replace(/\bOfficially Valid Document\s*\(([^)]+)\)/gi, 'valid ID ($1)')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractReadableSummary(cleanText: string, lang: SupportedLanguage): {
+  primaryText: string;
+  extraSentences: string[];
+} {
+  const marker = 'Hindi / Hinglish summary:';
+  const markerIdx = cleanText.indexOf(marker);
+  const englishPart = (markerIdx >= 0 ? cleanText.slice(0, markerIdx) : cleanText).trim();
+  const hindiPart = markerIdx >= 0 ? cleanText.slice(markerIdx + marker.length).trim() : '';
+
+  const splitSentences = (src: string) =>
+    src
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => simplifySentence(s))
+      .filter((s) => s.length > 12);
+
+  const enSentences = splitSentences(englishPart);
+  if ((lang === 'HI' || lang === 'Hinglish') && hindiPart) {
+    const hiSentences = splitSentences(hindiPart);
+    return {
+      primaryText: hiSentences[0] ?? hindiPart,
+      extraSentences: enSentences.slice(0, 1),
+    };
+  }
+
+  return {
+    primaryText: enSentences[0] ?? simplifySentence(englishPart),
+    extraSentences: enSentences.slice(1, 3),
+  };
+}
+
+function languageIntro(
+  lang: SupportedLanguage,
+  primarySummary: string,
+  _effectiveDate: string,
+  personalized: boolean,
+): string {
   if (lang === 'HI') {
-    const base = `AU Small Finance Bank की आधिकारिक जानकारी (${title}) के आधार पर:`;
-    return personalized
-      ? `${base} यह सामान्य उत्पाद जानकारी है, व्यक्तिगत वित्तीय सलाह नहीं है। अपनी आवश्यकता के अनुसार विकल्प देखें।`
-      : base;
+    const adviceNote = personalized
+      ? ' (नोट: यह सामान्य जानकारी है, व्यक्तिगत सलाह नहीं।)'
+      : '';
+    return `${primarySummary}${adviceNote}`;
   }
   if (lang === 'Hinglish') {
-    const base = `AU Small Finance Bank ki official jaankari (${title}) ke hisaab se:`;
-    return personalized
-      ? `${base} Yeh general product information hai, personalised financial advice nahi hai. Apni zaroorat ke hisaab se options compare karein.`
-      : base;
+    const adviceNote = personalized
+      ? ' (Note: Yeh general jaankari hai, personal financial advice nahi.)'
+      : '';
+    return `${primarySummary}${adviceNote}`;
   }
-  return personalized
-    ? `Based on official AU Small Finance Bank documentation (${title}) — note that this is general product information rather than personalised financial advice:`
-    : `Based on verified AU Small Finance Bank public documentation (${title}):`;
+  const advicePrefix = personalized
+    ? 'Here is a general overview (not personalised financial advice): '
+    : '';
+  return `${advicePrefix}${primarySummary}`;
 }
 
 function defaultFollowUps(lang: SupportedLanguage, category: string): string[] {
@@ -112,6 +276,66 @@ function defaultFollowUps(lang: SupportedLanguage, category: string): string[] {
   ];
 }
 
+function parseMarkdownToBlocks(markdown: string): AssistantSectionBlock[] {
+  const lines = markdown.split(/\r?\n/);
+  const blocks: AssistantSectionBlock[] = [];
+  let listItems: string[] = [];
+  let listOrdered = false;
+  let paraBuffer: string[] = [];
+
+  const flushParagraph = () => {
+    if (paraBuffer.length > 0) {
+      blocks.push({ type: 'paragraph', text: paraBuffer.join(' ').trim() });
+      paraBuffer = [];
+    }
+  };
+
+  const flushList = () => {
+    if (listItems.length > 0) {
+      blocks.push({ type: 'list', ordered: listOrdered, items: listItems });
+      listItems = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: 'heading', text: headingMatch[1].replace(/\*\*/g, '').trim() });
+      continue;
+    }
+    const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      flushParagraph();
+      if (listItems.length > 0 && listOrdered) flushList();
+      listOrdered = false;
+      listItems.push(ulMatch[1].trim());
+      continue;
+    }
+    const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (olMatch) {
+      flushParagraph();
+      if (listItems.length > 0 && !listOrdered) flushList();
+      listOrdered = true;
+      listItems.push(olMatch[1].trim());
+      continue;
+    }
+    flushList();
+    paraBuffer.push(line);
+  }
+  flushParagraph();
+  flushList();
+
+  return blocks.length > 0 ? blocks : [{ type: 'paragraph', text: markdown.trim() }];
+}
+
 export class LocalCompassOrchestrator {
   private readonly retriever = new HybridRetriever();
   private readonly rateLimiter: SlidingWindowRateLimiter;
@@ -136,21 +360,26 @@ export class LocalCompassOrchestrator {
     language: SupportedLanguage,
     hits: RetrievalHit[],
     facts: StructuredFact[],
+    session: SessionState,
   ): Promise<string | null> {
     if (this.config.llmProvider !== 'ollama') return null;
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
+      const timeout = setTimeout(() => controller.abort(), 20000);
       const evidence = hits
         .slice(0, 3)
         .map(
           (h, i) =>
-            `[DOC ${i + 1}] ${h.document.title} (${h.document.canonical_url}, effective ${h.document.effective_date}): ${h.document.clean_text.slice(0, 900)}`,
+            `[DOC ${i + 1}] ${h.document.title} (${h.document.canonical_url}, effective ${h.document.effective_date}): ${h.document.clean_text.slice(0, 1000)}`,
         )
         .join('\n');
       const factLines = facts
         .slice(0, 4)
         .map((f) => `- ${f.product_name} | ${f.metric_name}: ${f.metric_value} (${f.effective_date})`)
+        .join('\n');
+      const historyLines = session.turns
+        .slice(-3)
+        .map((t, idx) => `Turn ${idx + 1}: ${t.query} (Topic: ${t.category})`)
         .join('\n');
 
       const resp = await fetch(`${this.config.ollamaBaseUrl.replace(/\/$/, '')}/api/chat`, {
@@ -164,11 +393,11 @@ export class LocalCompassOrchestrator {
           messages: [
             {
               role: 'system',
-              content: `You are AU Compass for AU Small Finance Bank. Answer ONLY from the provided evidence and facts in ${language}. Never invent fees, rates, or perform transactions.`,
+              content: `You are AU Compass, a helpful conversational assistant for AU Small Finance Bank. Answer ONLY from the provided evidence and facts in ${language}. Write in a clear, friendly, ChatGPT-like style: start with a direct 1-2 sentence answer, use short bullet points, explain any banking terms (like AMB, AQB, MITC, vKYC) in simple words, and state the latest effective/updated date from the evidence. Never invent fees, rates, or perform transactions.`,
             },
             {
               role: 'user',
-              content: `Question: ${query}\n\nEvidence:\n${evidence}\n\nFacts:\n${factLines || 'None'}`,
+              content: `${historyLines ? `Recent Conversation:\n${historyLines}\n\n` : ''}Question: ${query}\n\nEvidence:\n${evidence}\n\nFacts:\n${factLines || 'None'}`,
             },
           ],
         }),
@@ -312,6 +541,7 @@ export class LocalCompassOrchestrator {
           },
         ],
         citations: [],
+        show_citations: false,
         follow_up_questions: defaultFollowUps(responseLang, ''),
         verification: {
           grounded: true,
@@ -329,8 +559,13 @@ export class LocalCompassOrchestrator {
     }
 
     const trimmedRaw = guard.redactedQuery.trim();
-    if (GREETING_PAT.test(trimmedRaw) || COURTESY_PAT.test(trimmedRaw)) {
+    if (
+      GREETING_PAT.test(trimmedRaw) ||
+      CONVERSATIONAL_OPENER_PAT.test(trimmedRaw) ||
+      COURTESY_PAT.test(trimmedRaw)
+    ) {
       const isThanks = COURTESY_PAT.test(trimmedRaw);
+      const isOpener = CONVERSATIONAL_OPENER_PAT.test(trimmedRaw);
       const latencyMs = Number((performance.now() - startMs).toFixed(2));
       const costUsd = estimateInteractionCostUsd(this.config.llmProvider, 0, 0, false);
       this.metrics.record({
@@ -344,15 +579,21 @@ export class LocalCompassOrchestrator {
 
       const greetingText = isThanks
         ? responseLang === 'HI'
-          ? 'आपका स्वागत है! यदि आपको AU Small Finance Bank के खातों, कार्ड, ऋण या सेवा शुल्क से जुड़ा कोई और प्रश्न पूछना हो तो बताएं।'
+          ? 'आपका स्वागत है! जब भी AU Bank खातों, कार्ड, FD या शुल्क के बारे में पूछना हो, ज़रूर बताएं।'
           : responseLang === 'Hinglish'
-            ? 'Aapka swagat hai! Agar AU Bank accounts, cards, loans ya service charges ke baare me koi aur sawaal ho to poochhein.'
-            : "You're welcome! Let me know if you have any other questions about AU Small Finance Bank accounts, cards, deposits, loans, or service charges."
-        : responseLang === 'HI'
-          ? 'नमस्ते! मैं AU Compass हूँ — AU Small Finance Bank की आधिकारिक सार्वजनिक जानकारी खोजने में आपकी मदद के लिए। आप बचत खाते, KYC दस्तावेज़, क्रेडिट/डेबिट कार्ड, FD, लोन या सेवा शुल्क के बारे में पूछ सकते हैं।'
-          : responseLang === 'Hinglish'
-            ? 'Namaste! Main AU Compass hoon — AU Small Finance Bank ki official public jaankari dhoondhne me aapki madad ke liye. Aap savings account, KYC documents, cards, FD, loans ya service charges ke baare me pooch sakte hain.'
-            : 'Hello! I am AU Compass, your assistant for official AU Small Finance Bank public information. Ask me about savings or current accounts, KYC documents, credit/debit cards, fixed deposits, loans, or the latest Schedule of Charges.';
+            ? 'You’re welcome! Jab bhi AU Bank accounts, cards, FD ya charges ke baare me poochhna ho, zaroor batayein.'
+            : "You're welcome! Let me know anytime if you need help with AU Bank."
+        : isOpener
+          ? responseLang === 'HI'
+            ? 'ज़रूर, पूछिए! आप AU Bank के खातों, कार्ड, FD, लोन, KYC दस्तावेज़ या सेवा शुल्क के बारे में क्या जानना चाहते हैं?'
+            : responseLang === 'Hinglish'
+              ? 'Zaroor, poochhein! Aap AU Bank ke accounts, cards, FD, loans, KYC documents ya charges ke baare me kya jaanna chahte hain?'
+              : 'Sure, go ahead! What would you like to know about AU Bank? You can ask about accounts, cards, fixed deposits, loans, KYC documents, or charges.'
+          : responseLang === 'HI'
+            ? 'नमस्ते! आज मैं आपकी क्या मदद कर सकता हूँ?'
+            : responseLang === 'Hinglish'
+              ? 'Hi! Main aapki kya madad kar sakta hoon?'
+              : 'Hi! How may I help you today?';
 
       return {
         api_version: this.config.apiVersion,
@@ -362,16 +603,12 @@ export class LocalCompassOrchestrator {
         detected_language: detectedLang,
         response_language: responseLang,
         category: 'Welcome & Assistance',
-        verification_label: 'Conversational Assistant Ready',
-        verification_note:
-          'Answers only from approved AU Small Finance Bank public pages — never share OTPs, PINs, or account numbers.',
+        verification_label: 'AU Compass',
+        verification_note: '',
         blocks: [{ type: 'paragraph', text: greetingText }],
         citations: [],
-        follow_up_questions: [
-          'What documents are required to open an AU savings account?',
-          'Compare AU Zenith+ and AU LIT credit cards',
-          'Where can I find the latest Schedule of Charges?',
-        ],
+        show_citations: false,
+        follow_up_questions: [],
         verification: {
           grounded: true,
           evidence_score: 1,
@@ -458,6 +695,7 @@ export class LocalCompassOrchestrator {
             relevance_score: 0.95,
           },
         ],
+        show_citations: true,
         follow_up_questions: defaultFollowUps(responseLang, ''),
         verification: {
           grounded: true,
@@ -503,6 +741,7 @@ export class LocalCompassOrchestrator {
           },
         ],
         citations: [],
+        show_citations: false,
         follow_up_questions: defaultFollowUps(responseLang, ''),
         verification: {
           grounded: true,
@@ -519,7 +758,8 @@ export class LocalCompassOrchestrator {
       };
     }
 
-    const cacheKey = `${plan.resolvedQuery.toLowerCase()}::${responseLang}::${req.requested_date ?? 'current'}`;
+    const wantsLinkFlag = LINK_REQUEST_PAT.test(guard.redactedQuery);
+    const cacheKey = `${plan.resolvedQuery.toLowerCase()}::${responseLang}::${req.requested_date ?? 'current'}::${wantsLinkFlag}`;
     if (!plan.usedContext && this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey)!;
       const latencyMs = Number((performance.now() - startMs).toFixed(2));
@@ -599,6 +839,7 @@ export class LocalCompassOrchestrator {
             relevance_score: 0.5,
           },
         ],
+        show_citations: true,
         follow_up_questions: defaultFollowUps(responseLang, ''),
         verification: {
           grounded: true,
@@ -622,47 +863,53 @@ export class LocalCompassOrchestrator {
       responseLang,
       hits,
       facts,
+      session,
     );
     const activeProvider = ollamaText ? 'ollama' : this.config.llmProvider;
 
-    const blocks: AssistantSectionBlock[] = [
-      {
-        type: 'paragraph',
-        text:
-          ollamaText ??
-          languageIntro(responseLang, topDoc.title, plan.isPersonalizedAdvice),
-      },
-    ];
+    const readable = extractReadableSummary(topDoc.clean_text, responseLang);
+    const blocks: AssistantSectionBlock[] = ollamaText
+      ? parseMarkdownToBlocks(ollamaText)
+      : [
+          {
+            type: 'paragraph',
+            text: languageIntro(
+              responseLang,
+              readable.primaryText,
+              topDoc.effective_date,
+              plan.isPersonalizedAdvice,
+            ),
+          },
+        ];
 
-    const summaryBullets = hits
-      .slice(0, plan.route === 'hybrid' ? 3 : 2)
-      .map((h) => `${h.matchedSnippet} (Effective: ${h.document.effective_date})`);
-
-    if (!ollamaText && summaryBullets.length > 0) {
-      blocks.push({
-        type: 'heading',
-        text: responseLang === 'HI' ? 'मुख्य बिंदु (आधिकारिक स्रोत से)' : 'Key Verified Details',
-      });
-      blocks.push({ type: 'list', ordered: false, items: summaryBullets });
+    const keyPoints: string[] = [];
+    if (!ollamaText) {
+      for (const s of readable.extraSentences.slice(0, 2)) {
+        if (!keyPoints.includes(s)) keyPoints.push(s);
+      }
+      if (plan.route === 'hybrid' && hits.length > 1) {
+        for (const extraHit of hits.slice(1, 3)) {
+          const extra = extractReadableSummary(extraHit.document.clean_text, responseLang);
+          if (extra.primaryText && !keyPoints.includes(extra.primaryText)) {
+            keyPoints.push(
+              `**${extraHit.document.title.replace(/^AU (?:Small Finance )?Bank\s*[—-]\s*/i, '')}:** ${extra.primaryText}`,
+            );
+          }
+        }
+      }
     }
 
-    if (facts.length > 0) {
-      blocks.push({
-        type: 'cards',
-        items: facts.slice(0, 3).map((f) => ({
-          id: f.fact_id,
-          title: `${f.product_name} — ${f.metric_name}`,
-          category: f.category,
-          summary: f.metric_value,
-          highlights: [
-            { label: 'Effective Date', value: f.effective_date },
-            { label: 'Condition', value: f.conditions || 'See official schedule' },
-          ],
-        })),
-      });
+    if (!ollamaText && keyPoints.length > 0) {
+      blocks.push({ type: 'list', ordered: false, items: keyPoints.slice(0, 3) });
     }
 
-    if (topDoc.tables.length > 0) {
+    const wantsComparisonTable =
+      plan.route === 'hybrid' ||
+      /\b(compare|difference|vs|versus|variants?|options?|tiers?|slabs?|limits?)\b/i.test(
+        guard.redactedQuery,
+      );
+
+    if (wantsComparisonTable && topDoc.tables.length > 0) {
       const tbl = topDoc.tables[0];
       if (tbl.headers.length > 0 && tbl.rows.length > 0) {
         blocks.push({
@@ -672,38 +919,57 @@ export class LocalCompassOrchestrator {
           rows: tbl.rows,
         });
       }
-    } else if (plan.route === 'hybrid' && hits.length >= 2) {
-      // Dynamic multi-document comparison table fusion
+    } else if (wantsComparisonTable && plan.route === 'hybrid' && hits.length >= 2) {
       blocks.push({
         type: 'table',
-        caption: 'Cross-Page Evidence Comparison',
-        headers: ['Official Source', 'Category', 'Effective Date', 'Verified Summary'],
+        caption: 'Side-by-Side Comparison',
+        headers: ['Topic / Product', 'Updated Date', 'Quick Summary'],
         rows: hits.slice(0, 3).map((h) => [
-          h.document.title,
-          h.document.category,
-          h.document.effective_date,
-          h.matchedSnippet,
+          h.document.title.replace(/^AU (?:Small Finance )?Bank\s*[—-]\s*/i, ''),
+          formatFriendlyDate(h.document.effective_date),
+          extractReadableSummary(h.document.clean_text, responseLang).primaryText,
         ]),
+      });
+    }
+
+    const combinedTextForGlossary = [
+      readable.primaryText,
+      ...keyPoints,
+    ].join(' ');
+    const glossaryItems = !ollamaText
+      ? extractRelevantTerms(combinedTextForGlossary, responseLang)
+      : [];
+    if (glossaryItems.length > 0) {
+      blocks.push({
+        type: 'list',
+        title:
+          responseLang === 'HI'
+            ? 'आसान शब्दों में'
+            : responseLang === 'Hinglish'
+              ? 'Simple Words Me'
+              : 'Quick Term Guide',
+        ordered: false,
+        items: glossaryItems,
       });
     }
 
     if (req.attachment_names && req.attachment_names.length > 0) {
       blocks.push({
         type: 'paragraph',
-        text: `Attachment note: ${req.attachment_names.join(', ')} — AU Compass answers strictly from approved public AU Bank pages and does not parse private customer documents in public chat.`,
+        text: `Attachment note: ${req.attachment_names.join(', ')} — AU Compass answers only from official public AU Bank pages and does not process private files in public chat.`,
       });
     }
 
     if (preCheck.has_conflict_warning) {
       blocks.push({
         type: 'paragraph',
-        text: 'Notice: An active source discrepancy was detected on a related tariff notice. Conflicting figures are not blended—please confirm the exact applicable tariff on the official Service Fees & Charges page before transacting.',
+        text: 'Heads up: Two AU Bank pages show different wording for a related charge. Conflicting numbers are never blended — please double-check the official Service Fees page before transacting.',
       });
     }
 
     const plainText = ollamaText
       ? ollamaText
-      : [...summaryBullets, ...facts.slice(0, 3).map((f) => f.metric_value)].join(' ');
+      : [readable.primaryText, ...keyPoints, ...glossaryItems, ...facts.slice(0, 2).map((f) => f.metric_value)].join(' ');
     const safeOut = validateOutputSafety(plainText);
     const verification = this.verifyGrounding(plainText, hits, facts, safeOut.flags);
     const citations = this.buildCitations(hits.slice(0, 3));
@@ -737,16 +1003,23 @@ export class LocalCompassOrchestrator {
       detected_language: detectedLang,
       response_language: responseLang,
       category: topDoc.category,
+      updated_date: topDoc.effective_date,
       verification_label: verification.grounded
-        ? `Verified against ${citations.length} official AU Bank source(s)`
-        : 'Partial evidence match — verify against official schedule',
+        ? `Verified from ${citations.length} official AU Bank page(s)`
+        : 'Partial match — please double-check the official AU Bank link',
       verification_note:
-        `Effective date checked (${topDoc.effective_date}) · Provider: ${activeProvider}` +
+        `Information updated / effective as of ${formatFriendlyDate(topDoc.effective_date)}` +
         (verification.has_conflict_warning
           ? ` · Conflict notice: ${verification.conflict_details}`
           : ''),
       blocks,
       citations,
+      show_citations: shouldDisplayCitations(
+        guard.redactedQuery,
+        'answer',
+        topDoc.category,
+        verification.has_conflict_warning,
+      ),
       follow_up_questions: defaultFollowUps(responseLang, topDoc.category),
       verification,
       latency_ms: latencyMs,

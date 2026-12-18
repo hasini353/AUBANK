@@ -51,7 +51,27 @@
   color: var(--text-secondary);
 }
 
-/* Compact, visually restrained demonstration status indicator */
+/* Compact, visually restrained verification & date status strip */
+.assistant-card__status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.assistant-card__date-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-pill);
+  background-color: var(--action-primary-subtle);
+  border: 1px solid rgba(0, 157, 145, 0.28);
+  color: var(--action-primary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 .assistant-card__demo-pill {
   display: inline-flex;
   align-items: center;
@@ -139,9 +159,17 @@
 .assistant-card__table-wrap {
   width: 100%;
   overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background-color: var(--surface-primary);
+}
+
+.assistant-card__table-wrap::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .assistant-card__table {

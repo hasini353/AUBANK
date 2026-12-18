@@ -3,12 +3,39 @@ import {
   Check,
   ChevronDown,
   Languages,
+  LogOut,
   PanelLeftOpen,
   User,
 } from 'lucide-react';
 import compassEmblem from '../../assets/compass-emblem.svg';
 import type { SupportedLanguage } from '../../types/conversation';
+import {
+  AuthModal,
+  type AuthMode,
+  type AuthUserProfile,
+} from './AuthModal';
 import './Navbar.css';
+
+const ACTIVE_USER_KEY = 'au_compass_active_user_v1';
+
+function loadActiveUser(): AuthUserProfile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUserProfile;
+    return parsed?.email && parsed?.name ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AU';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 interface LanguageOption {
   code: SupportedLanguage;
@@ -24,20 +51,39 @@ const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
 
 export interface NavbarProps {
   selectedLanguage: SupportedLanguage;
+  currentUser: AuthUserProfile | null;
+  onUserChange: (user: AuthUserProfile | null) => void;
   onSelectLanguage: (lang: SupportedLanguage) => void;
   onOpenMobileSidebar: () => void;
 }
 
 export function Navbar({
   selectedLanguage,
+  currentUser,
+  onUserChange,
   onSelectLanguage,
   onOpenMobileSidebar,
 }: NavbarProps) {
   const [langOpen, setLangOpen] = useState<boolean>(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
   const utilitiesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!langOpen) {
+    try {
+      if (currentUser) {
+        window.localStorage.setItem(ACTIVE_USER_KEY, JSON.stringify(currentUser));
+      } else {
+        window.localStorage.removeItem(ACTIVE_USER_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!langOpen && !profileMenuOpen) {
       return;
     }
 
@@ -47,12 +93,14 @@ export function Navbar({
         !utilitiesRef.current.contains(event.target as Node)
       ) {
         setLangOpen(false);
+        setProfileMenuOpen(false);
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setLangOpen(false);
+        setProfileMenuOpen(false);
       }
     };
 
@@ -62,7 +110,14 @@ export function Navbar({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [langOpen]);
+  }, [langOpen, profileMenuOpen]);
+
+  const openAuthModal = (mode: AuthMode) => {
+    setLangOpen(false);
+    setProfileMenuOpen(false);
+    setAuthMode(mode);
+    setAuthModalOpen(true);
+  };
 
   return (
     <header className="navbar" aria-label="AU Compass header">
@@ -161,15 +216,87 @@ export function Navbar({
           </div>
         </div>
 
-        <button
-          type="button"
-          className="navbar__profile"
-          aria-label="Customer profile"
-          title="AU Compass Public Assistant"
-        >
-          <User size={16} strokeWidth={2} aria-hidden="true" />
-        </button>
+        {currentUser ? (
+          <div className="navbar__popover-wrap">
+            <button
+              type="button"
+              className="navbar__user-pill"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              aria-label={`Signed in as ${currentUser.name}`}
+              onClick={() => {
+                setLangOpen(false);
+                setProfileMenuOpen((prev) => !prev);
+              }}
+            >
+              <span className="navbar__avatar">{getInitials(currentUser.name)}</span>
+              <span className="navbar__user-name">{currentUser.name}</span>
+              <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
+            </button>
+
+            <div
+              className={`navbar__popover navbar__profile-menu${
+                profileMenuOpen ? ' navbar__popover--open' : ''
+              }`}
+              role="menu"
+              aria-label="Account menu"
+            >
+              <div className="navbar__profile-summary">
+                <span className="navbar__profile-name">{currentUser.name}</span>
+                <span className="navbar__profile-email">{currentUser.email}</span>
+              </div>
+              <div className="navbar__menu-divider" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="navbar__profile-signout"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  onUserChange(null);
+                }}
+              >
+                <LogOut size={14} strokeWidth={2} aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="navbar__auth-group">
+            <button
+              type="button"
+              className="navbar__auth-btn"
+              onClick={() => openAuthModal('login')}
+            >
+              Log in
+            </button>
+            <button
+              type="button"
+              className="navbar__auth-btn navbar__auth-btn--primary"
+              onClick={() => openAuthModal('signup')}
+            >
+              Sign up
+            </button>
+            <button
+              type="button"
+              className="navbar__profile"
+              aria-label="Log in or Sign up"
+              title="Log in / Sign up"
+              onClick={() => openAuthModal('login')}
+            >
+              <User size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authMode}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(user) => onUserChange(user)}
+      />
     </header>
   );
 }
+
+export { loadActiveUser };

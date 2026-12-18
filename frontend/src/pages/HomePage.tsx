@@ -207,7 +207,6 @@ export function HomePage({
             >
               {[
                 'What documents are required to open an account?',
-                'Compare AU Zenith+ and AU LIT credit cards',
                 'Where can I find the latest schedule of charges?',
                 'AU bank me khata kaise khole?',
               ].map((suggestion) => (

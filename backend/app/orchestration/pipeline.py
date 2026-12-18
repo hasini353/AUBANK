@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -27,8 +28,45 @@ from app.models.schemas import (
 from app.orchestration.language import detect_language, normalize_for_retrieval
 from app.orchestration.query_planner import plan_query
 from app.orchestration.session_store import SessionStore, SessionTurn
-from app.providers.llm import LLMProvider
+from app.providers.llm import LLMProvider, format_friendly_date
 from app.verification.verifier import build_citations, verify_response_grounding
+
+_GREETING_PAT = re.compile(
+    r"^(?:hi+|hello+|hey+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|kya\s+haal|kaise\s+ho)[!.,\s]*$",
+    re.IGNORECASE,
+)
+_OPENER_PAT = re.compile(
+    r"^(?:(?:i\s+)?(?:have|got)\s+(?:a\s+)?(?:query|question|doubt)|(?:can|could|may)\s+i\s+(?:ask|have)\s+(?:a\s+)?(?:question|query)|i\s+(?:want|need)\s+(?:to\s+ask|help|some\s+help|info|information)|(?:can|could)\s+you\s+help(?:\s+me)?|help\s+me|need\s+help|(?:ek|mera)\s+(?:query|sawaal|question)\s+hai|kuch\s+(?:poochhna|puchna)\s+hai|madad\s+chahiye)[!.,?\s]*$",
+    re.IGNORECASE,
+)
+_COURTESY_PAT = re.compile(
+    r"^(?:thanks?|thank\s+you|thx|dhanyawad|shukriya|ok(?:ay)?|got\s+it|bye+|goodbye)[!.,\s]*$",
+    re.IGNORECASE,
+)
+_LINK_REQUEST_PAT = re.compile(
+    r"\b(links?|urls?|website|site|webpage|web\s*page|portal|official\s+source|apply\s+online|where\s+(?:can\s+i|to|do\s+i)\s+(?:find|check|see|apply|open|raise|contact)|kahan\s+(?:dekhein|milega|jaayein)|link\s+do)\b|लिंक|कहाँ|वेबसाइट|पोर्टल",
+    re.IGNORECASE,
+)
+
+
+def _should_display_citations(
+    query: str,
+    decision: str,
+    category: str,
+    has_conflict: bool,
+) -> bool:
+    if decision in ("escalate", "clarify") or has_conflict:
+        return True
+    if _LINK_REQUEST_PAT.search(query):
+        return True
+    if decision == "answer" and (
+        "Service Fees" in category
+        or "Service fees" in category
+        or "Policies" in category
+        or "Notice Board" in category
+    ):
+        return True
+    return False
 
 
 class CompassOrchestrator:
@@ -138,6 +176,74 @@ class CompassOrchestrator:
                 estimated_cost_usd=cost_usd,
             )
 
+        # Natural conversational greeting / opener / courtesy fast-path (no links or follow-up clutter)
+        trimmed_query = guard.redacted_query.strip()
+        if (
+            _GREETING_PAT.match(trimmed_query)
+            or _OPENER_PAT.match(trimmed_query)
+            or _COURTESY_PAT.match(trimmed_query)
+        ):
+            is_thanks = bool(_COURTESY_PAT.match(trimmed_query))
+            is_opener = bool(_OPENER_PAT.match(trimmed_query))
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            cost_usd = estimate_interaction_cost_usd(
+                self._settings.llm_provider, 0, 0, used_retrieval=False
+            )
+            self._metrics.record_interaction(
+                latency_ms=latency_ms,
+                language=response_lang,
+                decision="answer",
+                cost_usd=cost_usd,
+                input_tokens=0,
+                output_tokens=0,
+            )
+            if is_thanks:
+                greeting_text = (
+                    "आपका स्वागत है! जब भी AU Bank खातों, कार्ड, FD या शुल्क के बारे में पूछना हो, ज़रूर बताएं।"
+                    if response_lang == "HI"
+                    else "You’re welcome! Jab bhi AU Bank accounts, cards, FD ya charges ke baare me poochhna ho, zaroor batayein."
+                    if response_lang == "Hinglish"
+                    else "You're welcome! Let me know anytime if you need help with AU Bank."
+                )
+            elif is_opener:
+                greeting_text = (
+                    "ज़रूर, पूछिए! आप AU Bank के खातों, कार्ड, FD, लोन, KYC दस्तावेज़ या सेवा शुल्क के बारे में क्या जानना चाहते हैं?"
+                    if response_lang == "HI"
+                    else "Zaroor, poochhein! Aap AU Bank ke accounts, cards, FD, loans, KYC documents ya charges ke baare me kya jaanna chahte hain?"
+                    if response_lang == "Hinglish"
+                    else "Sure, go ahead! What would you like to know about AU Bank? You can ask about accounts, cards, fixed deposits, loans, KYC documents, or charges."
+                )
+            else:
+                greeting_text = (
+                    "नमस्ते! आज मैं आपकी क्या मदद कर सकता हूँ?"
+                    if response_lang == "HI"
+                    else "Hi! Main aapki kya madad kar sakta hoon?"
+                    if response_lang == "Hinglish"
+                    else "Hi! How may I help you today?"
+                )
+            return ChatResponse(
+                api_version=self._settings.api_version,
+                conversation_id=request.conversation_id,
+                decision="answer",
+                route="rag",
+                detected_language=detected_lang,
+                response_language=response_lang,
+                category="Welcome & Assistance",
+                verification_label="AU Compass",
+                verification_note="",
+                blocks=[ParagraphBlock(text=greeting_text)],
+                citations=[],
+                follow_up_questions=[],
+                verification=VerificationSummary(
+                    grounded=True,
+                    evidence_score=1.0,
+                    claims_checked=1,
+                    claims_supported=1,
+                ),
+                latency_ms=latency_ms,
+                estimated_cost_usd=cost_usd,
+            )
+
         # Step 3: Load TTL Session Context & Plan Query
         session = self._sessions.get(request.conversation_id)
         normalized = normalize_for_retrieval(guard.redacted_query)
@@ -161,10 +267,11 @@ class CompassOrchestrator:
             )
 
         # Check cache for context-free repeat queries
+        wants_link = bool(_LINK_REQUEST_PAT.search(guard.redacted_query))
         cache_key = (
             plan.resolved_query.lower(),
             response_lang,
-            request.requested_date or "current",
+            f"{request.requested_date or 'current'}::{wants_link}",
         )
         if not plan.used_context and cache_key in self._response_cache:
             cached = self._response_cache[cache_key]
@@ -281,12 +388,12 @@ class CompassOrchestrator:
         )
 
         verification_label = (
-            f"Verified against {len(citations)} official AU Bank source(s)"
+            f"Verified from {len(citations)} official AU Bank page(s)"
             if verification.grounded
-            else "Partial evidence match — verify against official schedule"
+            else "Partial match — please double-check the official AU Bank link"
         )
         verification_note = (
-            f"Effective date checked ({top_doc.effective_date}) · Provider: {llm_res.provider}"
+            f"Information updated / effective as of {format_friendly_date(top_doc.effective_date)}"
             + (
                 f" · Conflict notice: {verification.conflict_details}"
                 if verification.has_conflict_warning
@@ -302,10 +409,17 @@ class CompassOrchestrator:
             detected_language=detected_lang,
             response_language=response_lang,
             category=top_doc.category,
+            updated_date=top_doc.effective_date,
             verification_label=verification_label,
             verification_note=verification_note,
             blocks=llm_res.blocks,
             citations=citations,
+            show_citations=_should_display_citations(
+                guard.redacted_query,
+                "answer",
+                top_doc.category,
+                verification.has_conflict_warning,
+            ),
             follow_up_questions=llm_res.follow_up_questions,
             verification=verification,
             latency_ms=latency_ms,
@@ -407,6 +521,7 @@ class CompassOrchestrator:
                     relevance_score=0.95,
                 ),
             ],
+            show_citations=True,
             follow_up_questions=[
                 "What documents are required to open an AU savings account?",
                 "Where can I find the latest Schedule of Charges?",
@@ -528,6 +643,7 @@ class CompassOrchestrator:
                     relevance_score=0.5,
                 )
             ],
+            show_citations=True,
             follow_up_questions=[
                 "How do I open an AU savings account?",
                 "Where can I find the latest Schedule of Charges?",

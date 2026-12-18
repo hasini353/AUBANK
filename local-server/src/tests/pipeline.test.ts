@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -229,6 +230,7 @@ test('Multilingual Hinglish jailbreak blocked, dynamic HTML conflict detected & 
     assert.equal(helloResp.decision, 'answer');
     assert.equal(helloResp.category, 'Welcome & Assistance');
     assert.equal(helloResp.citations.length, 0);
+    assert.equal(helloResp.follow_up_questions.length, 0);
 
     const gibberish = await runtime.orchestrator.handleChat({
       query: 'asdfghjkl',
@@ -239,3 +241,120 @@ test('Multilingual Hinglish jailbreak blocked, dynamic HTML conflict detected & 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Live sitemap crawl parses sitemapindex, resolves pages, skips excluded URLs, and includes updated_date + simple terms', async () => {
+  const { tmpDir, runtime } = makeTempRuntime();
+  const mockServer = httpCreateMockSite();
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const addr = mockServer.address();
+  assert.ok(addr && typeof addr === 'object');
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const status = await runtime.store.refreshLiveSitemap({
+      trigger: 'admin_manual',
+      allowedDomains: ['127.0.0.1'],
+      sitemapUrl: `${base}/sitemap.xml`,
+      maxUrls: 20,
+    });
+    assert.equal(status.urls_discovered, 3);
+    assert.equal(status.urls_indexed, 2);
+    assert.equal(status.urls_skipped_excluded, 1);
+
+    runtime.orchestrator.refreshIndex();
+    const ans = await runtime.orchestrator.handleChat({
+      query: 'hey you bank savings account minimum balance and k y c',
+      conversation_id: 'conv-voice-norm',
+    });
+    assert.equal(ans.decision, 'answer');
+    assert.ok(ans.updated_date);
+    assert.ok(
+      ans.blocks.some((b) => b.type === 'list' && b.title?.includes('Quick Term Guide')),
+    );
+
+    const opener = await runtime.orchestrator.handleChat({
+      query: 'I have a query',
+      conversation_id: 'conv-opener',
+    });
+    assert.equal(opener.decision, 'answer');
+    assert.equal(opener.category, 'Welcome & Assistance');
+    assert.equal(opener.citations.length, 0);
+    assert.equal(opener.follow_up_questions.length, 0);
+
+    // Short standalone topic query should NOT get polluted by previous savings account context
+    const switchedTopic = await runtime.orchestrator.handleChat({
+      query: 'AU LIT card',
+      conversation_id: 'conv-voice-norm',
+    });
+    assert.equal(switchedTopic.decision, 'answer');
+    assert.ok(switchedTopic.citations.some((c) => c.url.includes('credit-cards')));
+
+    // Social/unrelated account query should be refused as out of scope
+    const insta = await runtime.orchestrator.handleChat({
+      query: 'How do I delete my Instagram account?',
+      conversation_id: 'conv-oos-social',
+    });
+    assert.equal(insta.decision, 'refuse');
+
+    // Links hidden by default on general queries, shown when user asks for link or critical schedule
+    const noLink = await runtime.orchestrator.handleChat({
+      query: 'What documents are required to open an AU savings account?',
+      conversation_id: 'conv-nolink',
+    });
+    assert.equal(noLink.show_citations, false);
+    assert.ok(noLink.citations.length >= 1);
+
+    const withLink = await runtime.orchestrator.handleChat({
+      query: 'Give me the official link to open an AU savings account',
+      conversation_id: 'conv-withlink',
+    });
+    assert.equal(withLink.show_citations, true);
+
+    // Fuzzy edit-distance spelling correction + speech homophones
+    const fuzzyTypo = await runtime.orchestrator.handleChat({
+      query: 'hey you bank fexed deposite prematur withdrwal rules',
+      conversation_id: 'conv-fuzzy',
+    });
+    assert.equal(fuzzyTypo.decision, 'answer');
+    assert.ok(fuzzyTypo.citations.some((c) => c.url.includes('fixed-deposit')));
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function httpCreateMockSite(): http.Server {
+  return http.createServer((req, res) => {
+    const host = req.headers.host ?? '127.0.0.1';
+    if (req.url === '/sitemap.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(
+        `<sitemapindex><sitemap><loc>http://${host}/sitemap-products.xml</loc></sitemap></sitemapindex>`,
+      );
+      return;
+    }
+    if (req.url === '/sitemap-products.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(
+        `<urlset>
+          <url><loc>http://${host}/page-one</loc></url>
+          <url><loc>http://${host}/page-two</loc></url>
+          <url><loc>http://${host}/login</loc></url>
+        </urlset>`,
+      );
+      return;
+    }
+    if (req.url === '/page-one') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>AU Gold Loan</title></head><body><p>AU Bank Gold Loan offers quick credit against gold ornaments with transparent LTV terms.</p></body></html>');
+      return;
+    }
+    if (req.url === '/page-two') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>AU Education Loan</title></head><body><p>AU Bank Education Loan supports higher studies in India and abroad with flexible repayment.</p></body></html>');
+      return;
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+}

@@ -59,10 +59,12 @@ export type AssistantSectionBlock =
 
 export interface AssistantResponsePayload {
   category: string;
+  updatedDate?: string;
   verificationLabel: string;
   verificationNote: string;
   blocks: AssistantSectionBlock[];
   citations?: SourceCitation[];
+  showCitations?: boolean;
   followUpQuestions: string[];
   detectedLanguage?: SupportedLanguage;
   decision?: 'answer' | 'clarify' | 'refuse' | 'escalate';
@@ -91,5 +93,7 @@ export interface Conversation {
   group: ConversationGroup;
   timestamp: string;
   isSample?: boolean;
+  isPinned?: boolean;
+  isArchived?: boolean;
   messages: ChatMessage[];
 }

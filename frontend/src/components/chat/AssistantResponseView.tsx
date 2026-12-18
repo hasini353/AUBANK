@@ -29,6 +29,27 @@ export interface AssistantResponseViewProps {
   onFeedback: (value: Exclude<MessageFeedback, null>) => void;
 }
 
+function formatDisplayDate(isoDate: string): string {
+  const parsed = Date.parse(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return isoDate;
+  return new Date(parsed).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function renderFormattedInline(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={`b-${idx}`}>{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+}
+
 function buildPlainTextCopy(response: AssistantResponsePayload): string {
   const lines: string[] = [
     response.verificationLabel,
@@ -137,10 +158,12 @@ export function AssistantResponseView({
     window.setTimeout(() => setCopyState('idle'), 2000);
   };
 
+  const isGreetingTurn = response.category === 'Welcome & Assistance';
+
   return (
     <article
-      className="assistant-card"
-      aria-label="AU Compass demonstration response"
+      className={`assistant-card${isGreetingTurn ? ' assistant-card--compact' : ''}`}
+      aria-label="AU Compass assistant response"
     >
       <div className="assistant-card__header">
         <div className="assistant-card__identity">
@@ -152,20 +175,44 @@ export function AssistantResponseView({
             height={22}
           />
           <span className="assistant-card__name">AU Compass</span>
-          <span className="assistant-card__category">{response.category}</span>
+          {!isGreetingTurn ? (
+            <span className="assistant-card__category">{response.category}</span>
+          ) : null}
         </div>
 
         <span className="assistant-card__time">{createdAt}</span>
       </div>
 
-      <div
-        className="assistant-card__demo-pill"
-        role="note"
-        title={response.verificationNote}
-      >
-        <span className="assistant-card__demo-dot" aria-hidden="true" />
-        <span>{response.verificationLabel}</span>
-      </div>
+      {!isGreetingTurn ? (
+        <div className="assistant-card__status-row">
+          <div
+            className="assistant-card__demo-pill"
+            role="note"
+            title={
+              typeof response.latencyMs === 'number'
+                ? `${response.verificationNote} (Response time: ${response.latencyMs}ms)`
+                : response.verificationNote
+            }
+          >
+            <span className="assistant-card__demo-dot" aria-hidden="true" />
+            <span>{response.verificationLabel}</span>
+          </div>
+
+          {(() => {
+            const effectiveDate =
+              response.updatedDate ?? response.citations?.[0]?.effectiveDate;
+            if (!effectiveDate) return null;
+            return (
+              <span
+                className="assistant-card__date-pill"
+                title={`Source content effective / updated date: ${effectiveDate}`}
+              >
+                Updated: {formatDisplayDate(effectiveDate)}
+              </span>
+            );
+          })()}
+        </div>
+      ) : null}
 
       <div className="assistant-card__body">
         {response.blocks.map((block, index) => {
@@ -180,7 +227,7 @@ export function AssistantResponseView({
           if (block.type === 'paragraph') {
             return (
               <p key={`p-${index}`} className="assistant-card__paragraph">
-                {block.text}
+                {renderFormattedInline(block.text)}
               </p>
             );
           }
@@ -202,7 +249,7 @@ export function AssistantResponseView({
                   }`}
                 >
                   {block.items.map((item, itemIdx) => (
-                    <li key={`li-${itemIdx}`}>{item}</li>
+                    <li key={`li-${itemIdx}`}>{renderFormattedInline(item)}</li>
                   ))}
                 </ListTag>
               </div>
@@ -252,22 +299,24 @@ export function AssistantResponseView({
       </div>
 
       {(() => {
-        const citations =
-          response.citations && response.citations.length > 0
-            ? response.citations
-            : response.decision === 'refuse'
-              ? []
-              : getCitationsForFixture(
-                  response.category.toLowerCase().includes('credit')
-                    ? 'zenith-plus-charges'
-                    : response.category.toLowerCase().includes('deposit')
-                      ? 'fd-premature-withdrawal'
-                      : response.category.toLowerCase().includes('balance')
-                        ? 'savings-minimum-balance'
-                        : response.category.toLowerCase().includes('payment')
-                          ? 'neft-rtgs-imps-limits'
-                          : 'open-savings-account',
-                );
+        if (!response.showCitations) {
+          return null;
+        }
+        const citations = Array.isArray(response.citations)
+          ? response.citations
+          : response.decision === 'refuse' || isGreetingTurn
+            ? []
+            : getCitationsForFixture(
+                response.category.toLowerCase().includes('credit')
+                  ? 'zenith-plus-charges'
+                  : response.category.toLowerCase().includes('deposit')
+                    ? 'fd-premature-withdrawal'
+                    : response.category.toLowerCase().includes('balance')
+                      ? 'savings-minimum-balance'
+                      : response.category.toLowerCase().includes('payment')
+                        ? 'neft-rtgs-imps-limits'
+                        : 'open-savings-account',
+              );
         if (citations.length === 0) {
           return null;
         }
@@ -304,20 +353,17 @@ export function AssistantResponseView({
         );
       })()}
 
-      <div className="assistant-card__verification-note">
-        <Info
-          size={14}
-          strokeWidth={2}
-          className="assistant-card__verification-icon"
-          aria-hidden="true"
-        />
-        <span>
-          {response.verificationNote}
-          {typeof response.latencyMs === 'number'
-            ? ` · Latency: ${response.latencyMs}ms · Est. cost: $${(response.estimatedCostUsd ?? 0).toFixed(6)}`
-            : ''}
-        </span>
-      </div>
+      {!isGreetingTurn && response.verificationNote ? (
+        <div className="assistant-card__verification-note">
+          <Info
+            size={14}
+            strokeWidth={2}
+            className="assistant-card__verification-icon"
+            aria-hidden="true"
+          />
+          <span>{response.verificationNote}</span>
+        </div>
+      ) : null}
 
       <div className="assistant-card__actions">
         <div className="assistant-card__action-group">

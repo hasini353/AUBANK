@@ -128,13 +128,26 @@ export function createHttpServer(runtime: AppRuntime): http.Server {
           return;
         }
         const body = await readJsonBody(req);
-        const mode = body.mode === 'local_snapshot_dir' ? 'local_snapshot_dir' : 'seed_snapshot';
-        const status = runtime.store.refresh({
-          mode,
-          trigger: 'admin_manual',
-          snapshotDir: typeof body.snapshot_dir === 'string' ? body.snapshot_dir : undefined,
-          maxUrls: typeof body.max_urls === 'number' ? body.max_urls : 5000,
-        });
+        const mode =
+          body.mode === 'local_snapshot_dir'
+            ? 'local_snapshot_dir'
+            : body.mode === 'live_sitemap'
+              ? 'live_sitemap'
+              : 'seed_snapshot';
+        const status =
+          mode === 'live_sitemap'
+            ? await runtime.store.refreshLiveSitemap({
+                trigger: 'admin_manual',
+                allowedDomains: runtime.config.allowedDomains,
+                sitemapUrl: typeof body.sitemap_url === 'string' ? body.sitemap_url : undefined,
+                maxUrls: typeof body.max_urls === 'number' ? body.max_urls : 500,
+              })
+            : runtime.store.refresh({
+                mode,
+                trigger: 'admin_manual',
+                snapshotDir: typeof body.snapshot_dir === 'string' ? body.snapshot_dir : undefined,
+                maxUrls: typeof body.max_urls === 'number' ? body.max_urls : 5000,
+              });
         runtime.orchestrator.refreshIndex();
         sendJson(res, 200, status);
         return;

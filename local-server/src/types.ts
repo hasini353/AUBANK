@@ -61,10 +61,12 @@ export interface ChatResponse {
   detected_language: SupportedLanguage;
   response_language: SupportedLanguage;
   category: string;
+  updated_date?: string;
   verification_label: string;
   verification_note: string;
   blocks: AssistantSectionBlock[];
   citations: SourceCitation[];
+  show_citations?: boolean;
   follow_up_questions: string[];
   verification: VerificationSummary;
   latency_ms: number;

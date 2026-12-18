@@ -16,6 +16,8 @@ STOP_WORDS = frozenset({
     "where", "when", "who", "how", "please", "tell", "explain", "give", "about",
     "au", "bank", "banks", "small", "finance", "latest", "find",
     "compare", "difference", "versus", "vs", "between",
+    "have", "query", "question", "questions", "help", "ask", "info", "information",
+    "details", "need", "want", "know", "looking", "something",
 })
 
 # Hinglish / typo / banking synonym normalization for cross-lingual retrieval
@@ -83,6 +85,24 @@ def _char_ngrams(text: str, n: int = 3) -> Counter[str]:
     return Counter(normalized[i : i + n] for i in range(len(normalized) - n + 1))
 
 
+def _damerau_levenshtein(a: str, b: str) -> int:
+    m, n = len(a), len(b)
+    if abs(m - n) > 2:
+        return 3
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(m + 1):
+        dp[i][0] = i
+    for j in range(n + 1):
+        dp[0][j] = j
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            dp[i][j] = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                dp[i][j] = min(dp[i][j], dp[i - 2][j - 2] + 1)
+    return dp[m][n]
+
+
 @dataclass(frozen=True)
 class RetrievalHit:
     document: CanonicalDocument
@@ -102,6 +122,7 @@ class HybridRetriever:
         self._doc_tokens: list[list[str]] = []
         self._doc_tf: list[Counter[str]] = []
         self._idf: dict[str, float] = {}
+        self._vocab_by_freq: list[tuple[str, int]] = []
         self._avgdl: float = 1.0
         self._doc_ngrams: list[Counter[str]] = []
 
@@ -130,6 +151,30 @@ class HybridRetriever:
             term: math.log(1.0 + (total_docs - freq + 0.5) / (freq + 0.5))
             for term, freq in df.items()
         }
+        self._vocab_by_freq = sorted(
+            ((t, f) for t, f in df.items() if re.fullmatch(r"[a-z]{4,}", t)),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+
+    def _resolve_fuzzy_term(self, word: str) -> str | None:
+        if not re.fullmatch(r"[a-z]{4,}", word) or word in self._idf or word in STOP_WORDS:
+            return None
+        max_dist = 2 if len(word) >= 6 else 1
+        best_term: str | None = None
+        best_dist = max_dist + 1
+        best_df = -1
+        for term, freq in self._vocab_by_freq:
+            if abs(len(term) - len(word)) > max_dist:
+                continue
+            if max_dist == 2 and len(word) <= 7 and term[0] != word[0]:
+                continue
+            d = _damerau_levenshtein(word, term)
+            if d <= max_dist and (d < best_dist or (d == best_dist and freq > best_df)):
+                best_dist = d
+                best_df = freq
+                best_term = term
+        return best_term
 
     def _bm25_scores(self, query_tokens: list[str]) -> list[float]:
         scores: list[float] = []
@@ -187,9 +232,31 @@ class HybridRetriever:
         if not self._docs:
             return []
 
-        q_tokens = tokenize(query)
+        base_raw_terms = list(
+            dict.fromkeys(
+                w
+                for w in re.findall(
+                    r"[a-z0-9\u0900-\u097f]+",
+                    query.lower().replace("zenith+", "zenithplus"),
+                )
+                if w not in STOP_WORDS
+            )
+        )
+        fuzzy_map: dict[str, str] = {}
+        for w in base_raw_terms:
+            corrected = self._resolve_fuzzy_term(w)
+            if corrected:
+                fuzzy_map[w] = corrected
+
+        corrected_query = (
+            " ".join(fuzzy_map.get(part.lower(), part) for part in query.split())
+            if fuzzy_map
+            else query
+        )
+
+        q_tokens = tokenize(corrected_query)
         bm25 = self._bm25_scores(q_tokens)
-        vec = self._cosine_ngram_scores(query)
+        vec = self._cosine_ngram_scores(corrected_query)
 
         # Normalize both signals and fuse via Reciprocal Rank Fusion + weighted score
         bm25_ranked = sorted(range(len(self._docs)), key=lambda i: bm25[i], reverse=True)
@@ -200,22 +267,13 @@ class HybridRetriever:
         max_bm25 = max(bm25) if max(bm25) > 0 else 1.0
         max_vec = max(vec) if max(vec) > 0 else 1.0
 
-        raw_query_terms = list(
-            dict.fromkeys(
-                w
-                for w in re.findall(
-                    r"[a-z0-9\u0900-\u097f]+",
-                    query.lower().replace("zenith+", "zenithplus"),
-                )
-                if w not in STOP_WORDS
-            )
-        )
+        raw_query_terms = list(dict.fromkeys(fuzzy_map.get(w, w) for w in base_raw_terms))
 
         hits: list[RetrievalHit] = []
         for idx, doc in enumerate(self._docs):
             if category_filter and doc.category != category_filter:
                 continue
-            if bm25[idx] <= 0.0 and vec[idx] < 0.16:
+            if bm25[idx] <= 0.0 and vec[idx] < 0.25:
                 continue
 
             doc_tf = self._doc_tf[idx]
@@ -225,6 +283,8 @@ class HybridRetriever:
                 if t in doc_tf or any(exp in doc_tf for exp in QUERY_EXPANSIONS.get(t, []))
             )
             coverage = (matched_raw / len(raw_query_terms)) if raw_query_terms else 0.0
+            if raw_query_terms and coverage == 0.0 and vec[idx] < 0.25:
+                continue
             if len(raw_query_terms) >= 3 and coverage < 0.45:
                 continue
 

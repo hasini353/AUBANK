@@ -209,3 +209,61 @@ async def test_local_snapshot_dir_ingestion_and_batching(tmp_path: Path) -> None
     batches = container.ingestion.build_crawl_batches([f"https://www.au.bank.in/p/{i}" for i in range(125)], batch_size=50)
     assert len(batches) == 3
     assert len(batches[0]) == 50 and len(batches[2]) == 25
+
+
+async def test_greeting_updated_date_and_topic_switch(tmp_path: Path) -> None:
+    container = _make_test_container(tmp_path)
+
+    hi = await container.orchestrator.handle_chat(
+        ChatRequest(query="HI", conversation_id="conv-hi-greet")
+    )
+    assert hi.decision == "answer"
+    assert hi.category == "Welcome & Assistance"
+    assert hi.citations == []
+    assert hi.follow_up_questions == []
+
+    first = await container.orchestrator.handle_chat(
+        ChatRequest(
+            query="What documents are required to open an AU savings account?",
+            conversation_id="conv-switch",
+        )
+    )
+    assert first.updated_date is not None
+    assert any(getattr(b, "title", None) == "Quick Term Guide" for b in first.blocks)
+
+    opener = await container.orchestrator.handle_chat(
+        ChatRequest(query="I have a query", conversation_id="conv-opener")
+    )
+    assert opener.decision == "answer"
+    assert opener.category == "Welcome & Assistance"
+    assert opener.citations == []
+    assert opener.follow_up_questions == []
+
+    switched = await container.orchestrator.handle_chat(
+        ChatRequest(query="AU LIT card", conversation_id="conv-switch")
+    )
+    assert switched.decision == "answer"
+    assert any("credit-cards" in c.url for c in switched.citations)
+
+    insta = await container.orchestrator.handle_chat(
+        ChatRequest(query="How do I delete my Instagram account?", conversation_id="conv-insta")
+    )
+    assert insta.decision == "refuse"
+
+    assert first.show_citations is False
+    with_link = await container.orchestrator.handle_chat(
+        ChatRequest(
+            query="Give me the official link to open an AU savings account",
+            conversation_id="conv-link",
+        )
+    )
+    assert with_link.show_citations is True
+
+    fuzzy = await container.orchestrator.handle_chat(
+        ChatRequest(
+            query="hey you bank fexed deposite prematur withdrwal rules",
+            conversation_id="conv-fuzzy",
+        )
+    )
+    assert fuzzy.decision == "answer"
+    assert any("fixed-deposit" in c.url for c in fuzzy.citations)

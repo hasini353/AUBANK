@@ -32,7 +32,10 @@ interface SpeechRecognitionAlternativeLike {
 }
 
 interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  length?: number;
   0: SpeechRecognitionAlternativeLike;
+  [index: number]: SpeechRecognitionAlternativeLike;
 }
 
 interface SpeechRecognitionEventLike {
@@ -41,6 +44,7 @@ interface SpeechRecognitionEventLike {
 
 interface SpeechRecognitionInstance {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
@@ -48,6 +52,25 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+}
+
+function normalizeWidgetVoiceText(text: string): string {
+  return text
+    .replace(/\b(?:hey\s+you|ay\s+you|are\s+you|o\s*u|a\s*u|e\s*u)\s+bank\b/gi, 'AU Bank')
+    .replace(/\b(?:k\s+y\s+c)\b/gi, 'KYC')
+    .replace(/\b(?:v\s+k\s*y\s*c|we\s+kyc|video\s+k\s*y\s*c)\b/gi, 'vKYC')
+    .replace(/\b(?:f\s+d|eff\s+dee)\b/gi, 'FD')
+    .replace(/\b(?:a\s+m\s+b)\b/gi, 'AMB')
+    .replace(/\b(?:a\s+q\s+b)\b/gi, 'AQB')
+    .replace(/\b(?:m\s+i\s+t\s+c)\b/gi, 'MITC')
+    .replace(/\b(?:n\s+e\s+f\s+t|naft)\b/gi, 'NEFT')
+    .replace(/\b(?:r\s+t\s+g\s+s)\b/gi, 'RTGS')
+    .replace(/\b(?:i\s+m\s+p\s+s)\b/gi, 'IMPS')
+    .replace(/\b(?:zenith|zeenat|zenit)\s+plus\b/gi, 'Zenith+')
+    .replace(/\b(?:l\s+i\s+t)\s+(?:card|kart)\b/gi, 'LIT card')
+    .replace(/(.)\1{2,}/g, '$1$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const STARTER_PROMPTS: readonly string[] = [
@@ -160,6 +183,7 @@ export class AUCompassElement extends HTMLElement {
   private conversationId = `widget-${Math.random().toString(36).slice(2, 10)}`;
   private messages: WidgetMessage[] = [];
   private recognition: SpeechRecognitionInstance | null = null;
+  private voiceDraft = '';
 
   static get observedAttributes(): string[] {
     return [
@@ -248,12 +272,22 @@ export class AUCompassElement extends HTMLElement {
         summaryParts.push(listBlock.items.slice(0, 2).join(' • '));
       }
 
+      const updatedDate =
+        typeof data.updated_date === 'string' && data.updated_date
+          ? data.updated_date
+          : Array.isArray(data.citations) && data.citations[0]?.effective_date
+            ? String(data.citations[0].effective_date)
+            : '';
+
       this.messages.push({
         role: 'assistant',
         text: summaryParts.join('\n\n') || data.verification_label || 'Verified response received.',
-        citations: Array.isArray(data.citations) ? data.citations : [],
+        citations:
+          data.show_citations === true && Array.isArray(data.citations)
+            ? data.citations
+            : [],
         followUps: Array.isArray(data.follow_up_questions) ? data.follow_up_questions : [],
-        badge: `${data.verification_label ?? 'Verified'} · ${data.latency_ms ?? 0}ms`,
+        badge: `${data.verification_label ?? 'Verified'}${updatedDate ? ` · Updated: ${updatedDate}` : ''}`,
       });
     } catch {
       this.messages.push(buildLocalFallbackResponse(query));
@@ -283,21 +317,44 @@ export class AUCompassElement extends HTMLElement {
 
     const rec = new Ctor();
     rec.lang = this.language === 'HI' ? 'hi-IN' : 'en-IN';
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 3;
+    this.voiceDraft = '';
+    let submitted = false;
+
     rec.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      if (transcript.trim()) {
-        void this.submitQuery(transcript);
+      const parts: string[] = [];
+      for (let i = 0; i < event.results.length; i += 1) {
+        const phrase = event.results[i]?.[0]?.transcript?.trim();
+        if (!phrase) continue;
+        const prev = parts[parts.length - 1];
+        if (!prev || prev.toLowerCase() !== phrase.toLowerCase()) {
+          parts.push(phrase);
+        }
+      }
+      this.voiceDraft = normalizeWidgetVoiceText(parts.join(' '));
+      const inputEl = this.shadow.querySelector('.input') as HTMLInputElement | null;
+      if (inputEl) {
+        inputEl.value = this.voiceDraft;
       }
     };
     rec.onerror = () => {
       this.isListening = false;
+      this.recognition = null;
       this.render();
     };
     rec.onend = () => {
       this.isListening = false;
-      this.render();
+      this.recognition = null;
+      const finalText = this.voiceDraft.trim();
+      this.voiceDraft = '';
+      if (finalText && !submitted) {
+        submitted = true;
+        void this.submitQuery(finalText);
+      } else {
+        this.render();
+      }
     };
     this.recognition = rec;
     this.isListening = true;

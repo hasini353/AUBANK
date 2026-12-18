@@ -7,6 +7,8 @@ const STOP_WORDS = new Set([
   'where', 'when', 'who', 'how', 'please', 'tell', 'explain', 'give', 'about',
   'au', 'bank', 'banks', 'small', 'finance', 'latest', 'find',
   'compare', 'difference', 'versus', 'vs', 'between',
+  'have', 'query', 'question', 'questions', 'help', 'ask', 'info', 'information',
+  'details', 'need', 'want', 'know', 'looking', 'something',
 ]);
 
 const QUERY_EXPANSIONS: Record<string, string[]> = {
@@ -80,6 +82,25 @@ function charNgrams(text: string, n = 3): Map<string, number> {
   return counts;
 }
 
+export function damerauLevenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
 export interface RetrievalHit {
   document: CanonicalDocument;
   score: number;
@@ -93,6 +114,7 @@ export class HybridRetriever {
   private docTokens: string[][] = [];
   private docTf: Array<Map<string, number>> = [];
   private idf = new Map<string, number>();
+  private vocabByFreq: Array<{ term: string; df: number }> = [];
   private avgdl = 1;
   private docNgrams: Array<Map<string, number>> = [];
 
@@ -131,9 +153,36 @@ export class HybridRetriever {
         : 1;
 
     this.idf = new Map();
+    const vocabList: Array<{ term: string; df: number }> = [];
     for (const [term, freq] of df.entries()) {
       this.idf.set(term, Math.log(1 + (totalDocs - freq + 0.5) / (freq + 0.5)));
+      if (/^[a-z]{4,}$/.test(term)) {
+        vocabList.push({ term, df: freq });
+      }
     }
+    this.vocabByFreq = vocabList.sort((a, b) => b.df - a.df);
+  }
+
+  private resolveFuzzyTerm(word: string): string | null {
+    if (!/^[a-z]{4,}$/.test(word) || this.idf.has(word) || STOP_WORDS.has(word)) {
+      return null;
+    }
+    const maxDist = word.length >= 6 ? 2 : 1;
+    let bestTerm: string | null = null;
+    let bestDist = maxDist + 1;
+    let bestDf = -1;
+
+    for (const entry of this.vocabByFreq) {
+      if (Math.abs(entry.term.length - word.length) > maxDist) continue;
+      if (maxDist === 2 && word.length <= 7 && entry.term[0] !== word[0]) continue;
+      const d = damerauLevenshtein(word, entry.term);
+      if (d <= maxDist && (d < bestDist || (d === bestDist && entry.df > bestDf))) {
+        bestDist = d;
+        bestDf = entry.df;
+        bestTerm = entry.term;
+      }
+    }
+    return bestTerm;
   }
 
   private bm25Scores(queryTokens: string[]): number[] {
@@ -193,9 +242,28 @@ export class HybridRetriever {
 
   search(query: string, topK = 5): RetrievalHit[] {
     if (this.docs.length === 0) return [];
-    const qTokens = tokenize(query);
+    const baseRawTerms = Array.from(
+      new Set(
+        (query.toLowerCase().replaceAll('zenith+', 'zenithplus').match(/[a-z0-9\u0900-\u097f]+/g) ?? [])
+          .filter((w) => !STOP_WORDS.has(w)),
+      ),
+    );
+    const fuzzyMap = new Map<string, string>();
+    for (const w of baseRawTerms) {
+      const corrected = this.resolveFuzzyTerm(w);
+      if (corrected) fuzzyMap.set(w, corrected);
+    }
+    const correctedQueryText =
+      fuzzyMap.size > 0
+        ? query
+            .split(/\s+/)
+            .map((part) => fuzzyMap.get(part.toLowerCase()) ?? part)
+            .join(' ')
+        : query;
+
+    const qTokens = tokenize(correctedQueryText);
     const bm25 = this.bm25Scores(qTokens);
-    const vec = this.cosineNgramScores(query);
+    const vec = this.cosineNgramScores(correctedQueryText);
 
     const bm25Ranked = this.docs
       .map((_, i) => i)
@@ -213,15 +281,12 @@ export class HybridRetriever {
     const maxVec = Math.max(...vec, 0) || 1;
 
     const rawQueryTerms = Array.from(
-      new Set(
-        (query.toLowerCase().replaceAll('zenith+', 'zenithplus').match(/[a-z0-9\u0900-\u097f]+/g) ?? [])
-          .filter((w) => !STOP_WORDS.has(w)),
-      ),
+      new Set(baseRawTerms.map((w) => fuzzyMap.get(w) ?? w)),
     );
 
     const hits: RetrievalHit[] = [];
     for (let idx = 0; idx < this.docs.length; idx += 1) {
-      if (bm25[idx] <= 0 && vec[idx] < 0.16) continue;
+      if (bm25[idx] <= 0 && vec[idx] < 0.25) continue;
       const docTf = this.docTf[idx];
       const matchedRawCount = rawQueryTerms.filter(
         (t) => docTf.has(t) || (QUERY_EXPANSIONS[t] ?? []).some((exp) => docTf.has(exp)),
@@ -229,6 +294,9 @@ export class HybridRetriever {
       const coverage =
         rawQueryTerms.length > 0 ? matchedRawCount / rawQueryTerms.length : 0;
 
+      if (rawQueryTerms.length > 0 && coverage === 0 && vec[idx] < 0.25) {
+        continue;
+      }
       if (rawQueryTerms.length >= 3 && coverage < 0.45) {
         continue;
       }

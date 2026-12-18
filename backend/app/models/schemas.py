@@ -100,10 +100,12 @@ class ChatResponse(BaseModel):
     detected_language: SupportedLanguage
     response_language: SupportedLanguage
     category: str
+    updated_date: str | None = None
     verification_label: str
     verification_note: str
     blocks: list[AssistantSectionBlock]
     citations: list[SourceCitation] = Field(default_factory=list)
+    show_citations: bool = False
     follow_up_questions: list[str] = Field(default_factory=list)
     verification: VerificationSummary
     latency_ms: float

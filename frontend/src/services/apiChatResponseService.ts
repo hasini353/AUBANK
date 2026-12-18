@@ -61,10 +61,12 @@ interface BackendChatResponseDTO {
   detected_language: SupportedLanguage;
   response_language: SupportedLanguage;
   category: string;
+  updated_date?: string;
   verification_label: string;
   verification_note: string;
   blocks: AssistantSectionBlock[];
   citations: BackendCitationDTO[];
+  show_citations?: boolean;
   follow_up_questions: string[];
   latency_ms: number;
   estimated_cost_usd: number;
@@ -82,6 +84,19 @@ function mapCitations(items: BackendCitationDTO[]): SourceCitation[] {
     snippet: c.snippet,
     relevanceScore: c.relevance_score,
   }));
+}
+
+const LINK_REQUEST_PAT =
+  /\b(links?|urls?|website|site|webpage|web\s*page|portal|official\s+source|apply\s+online|where\s+(?:can\s+i|to|do\s+i)\s+(?:find|check|see|apply|open|raise|contact)|kahan\s+(?:dekhein|milega|jaayein)|link\s+do)\b|लिंक|कहाँ|वेबसाइट|पोर्टल/i;
+
+function shouldShowFallbackCitations(
+  query: string,
+  decision?: 'answer' | 'clarify' | 'refuse' | 'escalate',
+  category = '',
+): boolean {
+  if (decision === 'escalate' || decision === 'clarify') return true;
+  if (LINK_REQUEST_PAT.test(query)) return true;
+  return category.includes('Service Fees') || category.includes('Policies');
 }
 
 function sourceById(id: string): SourceCitation {
@@ -147,6 +162,8 @@ function checkClientGuardrail(query: string): AssistantResponsePayload | null {
 
 const GREETING_PAT =
   /^(?:hi+|hello+|hey+|hii+|namaste|namaskar|hola|good\s+(?:morning|afternoon|evening)|how\s+are\s+you)[!.,\s]*$/i;
+const CONVERSATIONAL_OPENER_PAT =
+  /^(?:(?:i\s+)?(?:have|got)\s+(?:a\s+)?(?:query|question|doubt)|(?:can|could|may)\s+i\s+(?:ask|have)\s+(?:a\s+)?(?:question|query)|i\s+(?:want|need)\s+(?:to\s+ask|help|some\s+help|info|information)|(?:can|could)\s+you\s+help(?:\s+me)?|help\s+me|need\s+help|(?:ek|mera)\s+(?:query|sawaal|question)\s+hai|kuch\s+(?:poochhna|puchna)\s+hai|madad\s+chahiye)[!.,?\s]*$/i;
 const COURTESY_PAT =
   /^(?:thanks?|thank\s+you|thx|dhanyawad|shukriya|ok(?:ay)?|bye+|goodbye)[!.,\s]*$/i;
 
@@ -154,28 +171,30 @@ function resolveChallengeScenarioFallback(
   query: string,
 ): AssistantResponsePayload | null {
   const trimmed = query.trim();
-  if (GREETING_PAT.test(trimmed) || COURTESY_PAT.test(trimmed)) {
+  if (
+    GREETING_PAT.test(trimmed) ||
+    CONVERSATIONAL_OPENER_PAT.test(trimmed) ||
+    COURTESY_PAT.test(trimmed)
+  ) {
     const isThanks = COURTESY_PAT.test(trimmed);
+    const isOpener = CONVERSATIONAL_OPENER_PAT.test(trimmed);
     return {
       category: 'Welcome & Assistance',
-      verificationLabel: 'Conversational Assistant Ready',
-      verificationNote:
-        'Answers only from approved AU Small Finance Bank public pages — never share OTPs, PINs, or account numbers.',
+      verificationLabel: 'AU Compass',
+      verificationNote: '',
       decision: 'answer',
       blocks: [
         {
           type: 'paragraph',
           text: isThanks
-            ? "You're welcome! Let me know if you have any other questions about AU Small Finance Bank accounts, cards, deposits, loans, or service charges."
-            : 'Hello! I am AU Compass, your assistant for official AU Small Finance Bank public information. Ask me about savings or current accounts, KYC documents, credit/debit cards, fixed deposits, loans, or the latest Schedule of Charges.',
+            ? "You're welcome! Let me know anytime if you need help with AU Bank."
+            : isOpener
+              ? 'Sure, go ahead! What would you like to know about AU Bank? You can ask about accounts, cards, fixed deposits, loans, KYC documents, or charges.'
+              : 'Hi! How may I help you today?',
         },
       ],
       citations: [],
-      followUpQuestions: [
-        'What documents are required to open an AU savings account?',
-        'Compare AU Zenith+ and AU LIT credit cards',
-        'Where can I find the latest Schedule of Charges?',
-      ],
+      followUpQuestions: [],
     };
   }
 
@@ -386,12 +405,16 @@ export const apiChatResponseService: ChatResponseService & {
       }
 
       const data = (await response.json()) as BackendChatResponseDTO;
+      const mappedCitations = mapCitations(data.citations ?? []);
       return {
         category: data.category,
+        updatedDate:
+          data.updated_date ?? mappedCitations[0]?.effectiveDate ?? undefined,
         verificationLabel: data.verification_label,
         verificationNote: data.verification_note,
         blocks: data.blocks,
-        citations: mapCitations(data.citations ?? []),
+        citations: mappedCitations,
+        showCitations: data.show_citations ?? false,
         followUpQuestions: data.follow_up_questions ?? [],
         detectedLanguage: data.detected_language,
         decision: data.decision,
@@ -410,18 +433,34 @@ export const apiChatResponseService: ChatResponseService & {
 
       const scenario = resolveChallengeScenarioFallback(request.query);
       if (scenario) {
-        return scenario;
+        return {
+          ...scenario,
+          showCitations:
+            scenario.citations && scenario.citations.length > 0
+              ? shouldShowFallbackCitations(
+                  request.query,
+                  scenario.decision,
+                  scenario.category,
+                )
+              : false,
+        };
       }
 
       const fallback = await mockChatResponseService.generateResponse(request);
       const { fixtureId } = resolveIntentMatch(request.query);
       return {
         ...fallback,
+        updatedDate: getCitationsForFixture(fixtureId)[0]?.effectiveDate,
         verificationLabel:
           fixtureId === 'fallback'
             ? 'Offline Client Fallback · Official Support Linked'
-            : 'Offline Client Fallback · Official AU Bank URLs Cited',
+            : 'Offline Client Fallback',
         citations: getCitationsForFixture(fixtureId),
+        showCitations: shouldShowFallbackCitations(
+          request.query,
+          fixtureId === 'fallback' ? 'clarify' : 'answer',
+          fallback.category,
+        ),
       };
     }
   },

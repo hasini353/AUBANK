@@ -19,27 +19,62 @@ HINGLISH_MARKERS = frozenset({
 
 TYPO_CORRECTIONS: dict[str, str] = {
     "savngs": "savings",
+    "saivngs": "savings",
+    "savigs": "savings",
     "saving": "savings",
     "acount": "account",
+    "accont": "account",
+    "accunt": "account",
     "acnt": "account",
+    "currnt": "current",
+    "curent": "current",
     "documnts": "documents",
     "documnt": "documents",
     "documetns": "documents",
+    "documnets": "documents",
+    "docments": "documents",
     "balnce": "balance",
     "balanc": "balance",
+    "balanse": "balance",
+    "balence": "balance",
     "minimun": "minimum",
+    "minmum": "minimum",
+    "minumum": "minimum",
     "chargse": "charges",
     "chrges": "charges",
+    "chargs": "charges",
+    "charj": "charges",
     "withdrwl": "withdrawal",
     "withdrawl": "withdrawal",
+    "withdrwal": "withdrawal",
     "prematurely": "premature",
+    "prematur": "premature",
+    "primature": "premature",
     "intrest": "interest",
     "interst": "interest",
+    "interset": "interest",
     "credt": "credit",
+    "credti": "credit",
     "depost": "deposit",
+    "deposite": "deposit",
+    "depoist": "deposit",
+    "diposit": "deposit",
     "eligiblity": "eligibility",
     "eligibilty": "eligibility",
+    "eligibity": "eligibility",
+    "persnal": "personal",
+    "personl": "personal",
+    "complant": "complaint",
+    "complint": "complaint",
+    "trasfer": "transfer",
+    "transfr": "transfer",
     "zenithplus": "zenith+",
+    "aadhar": "aadhaar",
+    "adhar": "aadhaar",
+    "adhaar": "aadhaar",
+    "dastavej": "dastavez",
+    "biyaaj": "byaj",
+    "vyaj": "byaj",
 }
 
 HINGLISH_TO_ENGLISH_GLOSS: dict[str, str] = {
@@ -81,9 +116,28 @@ def detect_language(text: str) -> SupportedLanguage:
     return "EN"
 
 
+def normalize_speech_transcript(query: str) -> str:
+    """Normalize common voice-dictation quirks for AU Bank acronyms and brand names."""
+    cleaned = re.sub(r"\b(?:hey\s+you|ay\s+you|are\s+you|o\s*u|a\s*u|e\s*u)\s+bank\b", "AU Bank", query, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:k\s+y\s+c)\b", "KYC", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:v\s+k\s*y\s*c|we\s+kyc|video\s+k\s*y\s*c)\b", "vKYC", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:f\s+d|eff\s+dee)\b", "FD", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:a\s+m\s+b)\b", "AMB", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:a\s+q\s+b)\b", "AQB", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:m\s+i\s+t\s+c)\b", "MITC", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:n\s+e\s+f\s+t|naft)\b", "NEFT", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:r\s+t\s+g\s+s)\b", "RTGS", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:i\s+m\s+p\s+s)\b", "IMPS", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:zenith|zeenat|zenit)\s+plus\b", "Zenith+", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:l\s+i\s+t)\s+(?:card|kart)\b", "LIT card", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(.)\1{2,}", r"\1\1", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def normalize_for_retrieval(query: str) -> str:
     """Fix common spelling mistakes and append canonical English banking terms for Hinglish/Hindi."""
-    raw_tokens = re.findall(r"[a-zA-Z0-9+\u0900-\u097F]+", query)
+    speech_cleaned = normalize_speech_transcript(query)
+    raw_tokens = re.findall(r"[a-zA-Z0-9+\u0900-\u097F]+", speech_cleaned)
     normalized_parts: list[str] = []
     extra_concepts: list[str] = []
 

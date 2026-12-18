@@ -109,7 +109,7 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
     return null;
   }
 
-  const handleManualRefresh = async () => {
+  const handleManualRefresh = async (mode: 'seed_snapshot' | 'live_sitemap') => {
     setRefreshing(true);
     try {
       const res = await fetch(`${getApiBaseUrl()}/api/v1/admin/crawl/refresh`, {
@@ -118,10 +118,15 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
           'Content-Type': 'application/json',
           'X-Admin-Token': 'local-admin-dev-token',
         },
-        body: JSON.stringify({ mode: 'seed_snapshot' }),
+        body: JSON.stringify(
+          mode === 'live_sitemap'
+            ? { mode: 'live_sitemap', max_urls: 500 }
+            : { mode: 'seed_snapshot' },
+        ),
       });
       if (res.ok) {
         setCrawlStatus((await res.json()) as CrawlStatusDTO);
+        await loadBackendStatus();
       }
     } finally {
       setRefreshing(false);
@@ -253,15 +258,26 @@ export function SourcesAndOpsModal({ open, onClose }: SourcesAndOpsModalProps) {
                     : `FastAPI Backend Offline (${getApiBaseUrl()}) — Running in Client Fallback Mode`}
                 </span>
                 {backendOnline ? (
-                  <button
-                    type="button"
-                    className="ops-modal__refresh-btn"
-                    disabled={refreshing}
-                    onClick={() => void handleManualRefresh()}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                    <span>{refreshing ? 'Refreshing...' : 'Trigger Refresh'}</span>
-                  </button>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="ops-modal__refresh-btn"
+                      disabled={refreshing}
+                      onClick={() => void handleManualRefresh('seed_snapshot')}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{refreshing ? 'Refreshing...' : 'Refresh Seed'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ops-modal__refresh-btn"
+                      disabled={refreshing}
+                      onClick={() => void handleManualRefresh('live_sitemap')}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{refreshing ? 'Crawling...' : 'Crawl Live Sitemap'}</span>
+                    </button>
+                  </div>
                 ) : null}
               </div>
 

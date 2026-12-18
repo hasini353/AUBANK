@@ -52,6 +52,96 @@ function formatElapsed(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function normalizeVoiceTranscript(text: string): string {
+  return text
+    .replace(/\b(?:hey\s+you|ay\s+you|are\s+you|o\s*u|a\s*u|e\s*u)\s+bank\b/gi, 'AU Bank')
+    .replace(/\b(?:k\s+y\s+c)\b/gi, 'KYC')
+    .replace(/\b(?:v\s+k\s*y\s*c|we\s+kyc|video\s+k\s*y\s*c)\b/gi, 'vKYC')
+    .replace(/\b(?:f\s+d|eff\s+dee)\b/gi, 'FD')
+    .replace(/\b(?:a\s+m\s+b)\b/gi, 'AMB')
+    .replace(/\b(?:a\s+q\s+b)\b/gi, 'AQB')
+    .replace(/\b(?:m\s+i\s+t\s+c)\b/gi, 'MITC')
+    .replace(/\b(?:n\s+e\s+f\s+t|naft)\b/gi, 'NEFT')
+    .replace(/\b(?:r\s+t\s+g\s+s)\b/gi, 'RTGS')
+    .replace(/\b(?:i\s+m\s+p\s+s)\b/gi, 'IMPS')
+    .replace(/\b(?:zenith|zeenat|zenit)\s+plus\b/gi, 'Zenith+')
+    .replace(/\b(?:l\s+i\s+t)\s+(?:card|kart)\b/gi, 'LIT card')
+    .replace(/(.)\1{2,}/g, '$1$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const BANKING_TERM_HINT_RE =
+  /\b(au\s*bank|kyc|vkyc|fd|amb|aqb|mitc|neft|rtgs|imps|zenith|lit|savings|account|charges|balance)\b/i;
+
+interface BrowserSpeechAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechResult extends ArrayLike<BrowserSpeechAlternative> {
+  isFinal?: boolean;
+}
+
+interface BrowserSpeechResultEvent {
+  results: ArrayLike<BrowserSpeechResult>;
+}
+
+interface BrowserSpeechErrorEvent {
+  error?: string;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: BrowserSpeechResultEvent) => void) | null;
+  onerror: ((e: BrowserSpeechErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+}
+
+function pickBestAlternative(result: BrowserSpeechResult): string {
+  if (!result || result.length === 0) return '';
+  for (let i = 0; i < result.length; i += 1) {
+    const candidate = result[i]?.transcript?.trim() ?? '';
+    if (candidate && BANKING_TERM_HINT_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  return result[0]?.transcript?.trim() ?? '';
+}
+
+function extractSessionTranscript(results: ArrayLike<BrowserSpeechResult>): {
+  finalText: string;
+  interimText: string;
+} {
+  const finalParts: string[] = [];
+  const interimParts: string[] = [];
+
+  for (let i = 0; i < results.length; i += 1) {
+    const res = results[i];
+    const phrase = pickBestAlternative(res);
+    if (!phrase) continue;
+
+    if (res.isFinal) {
+      const prev = finalParts[finalParts.length - 1];
+      if (!prev || prev.toLowerCase() !== phrase.toLowerCase()) {
+        finalParts.push(phrase);
+      }
+    } else {
+      interimParts.push(phrase);
+    }
+  }
+
+  return {
+    finalText: normalizeVoiceTranscript(finalParts.join(' ')),
+    interimText: normalizeVoiceTranscript(interimParts.join(' ')),
+  };
+}
+
 export function ChatComposer({
   isGenerating,
   selectedLanguage = 'EN',
@@ -65,8 +155,10 @@ export function ChatComposer({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const voiceBaseQueryRef = useRef<string>('');
+  const lastFinalVoiceRef = useRef<string>('');
+  const lastCombinedVoiceRef = useRef<string>('');
 
   const isEmpty = query.trim().length === 0;
   const canSubmit = !isEmpty && !isGenerating;
@@ -96,24 +188,30 @@ export function ChatComposer({
 
   useEffect(() => {
     return () => {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort?.();
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore unmount cleanup errors
+        }
+        recognitionRef.current = null;
       }
     };
   }, []);
 
-  const stopMediaStream = () => {
+  const stopVoiceRecognition = () => {
     if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        recognitionRef.current.stop();
+        rec.stop();
       } catch {
         // Ignore stop errors if recognition already ended
       }
-      recognitionRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
     }
   };
 
@@ -138,71 +236,95 @@ export function ChatComposer({
     setAttachments((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handleVoiceToggle = async () => {
+  const handleVoiceToggle = () => {
     if (isGenerating) {
       return;
     }
 
     if (voiceStatus === 'recording' || voiceStatus === 'requesting') {
-      stopMediaStream();
+      stopVoiceRecognition();
+      const committed =
+        lastFinalVoiceRef.current || lastCombinedVoiceRef.current;
+      if (committed) {
+        setQuery(
+          [voiceBaseQueryRef.current, committed].filter(Boolean).join(' '),
+        );
+      }
       setVoiceStatus('idle');
       return;
     }
 
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
+    const speechWindow = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const SpeechCtor =
+      speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+
+    if (!SpeechCtor) {
       setVoiceStatus('unsupported');
       return;
     }
 
-    setVoiceStatus('requesting');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      setVoiceStatus('recording');
+    setValidationNotice(null);
+    voiceBaseQueryRef.current = query.trim();
+    lastFinalVoiceRef.current = '';
+    lastCombinedVoiceRef.current = '';
 
-      const speechWindow = window as unknown as {
-        SpeechRecognition?: new () => {
-          lang: string;
-          interimResults: boolean;
-          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-          onend: (() => void) | null;
-          start: () => void;
-          stop: () => void;
-        };
-        webkitSpeechRecognition?: new () => {
-          lang: string;
-          interimResults: boolean;
-          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-          onend: (() => void) | null;
-          start: () => void;
-          stop: () => void;
-        };
+    try {
+      const recognition = new SpeechCtor();
+      recognition.lang = selectedLanguage === 'HI' ? 'hi-IN' : 'en-IN';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+
+      recognition.onresult = (event) => {
+        const { finalText, interimText } = extractSessionTranscript(
+          event.results,
+        );
+        lastFinalVoiceRef.current = finalText;
+        const spoken = [finalText, interimText].filter(Boolean).join(' ');
+        lastCombinedVoiceRef.current = spoken;
+
+        // Idempotently rebuild full input from base + current session results (never appends duplicates)
+        const nextQuery = [voiceBaseQueryRef.current, spoken]
+          .filter(Boolean)
+          .join(' ');
+        setQuery(nextQuery);
       };
-      const SpeechCtor =
-        speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
-      if (SpeechCtor) {
-        const recognition = new SpeechCtor();
-        recognition.lang = selectedLanguage === 'HI' ? 'hi-IN' : 'en-IN';
-        recognition.interimResults = false;
-        recognition.onresult = (event) => {
-          const transcript = event.results?.[0]?.[0]?.transcript?.trim();
-          if (transcript) {
-            setQuery((prev) => (prev ? `${prev} ${transcript}` : transcript));
-          }
-        };
-        recognition.onend = () => {
-          stopMediaStream();
+
+      recognition.onerror = (event) => {
+        const code = event?.error ?? '';
+        stopVoiceRecognition();
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setVoiceStatus('denied');
+        } else if (code === 'audio-capture' || code === 'network') {
           setVoiceStatus('idle');
-        };
-        recognitionRef.current = recognition;
-        recognition.start();
-      }
+          setValidationNotice(
+            'Voice recognition could not connect or capture audio. Please try again or type your question.',
+          );
+        } else {
+          setVoiceStatus('idle');
+        }
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        const committed =
+          lastFinalVoiceRef.current || lastCombinedVoiceRef.current;
+        if (committed) {
+          setQuery(
+            [voiceBaseQueryRef.current, committed].filter(Boolean).join(' '),
+          );
+        }
+        setVoiceStatus('idle');
+      };
+
+      recognitionRef.current = recognition;
+      setVoiceStatus('recording');
+      recognition.start();
     } catch {
-      stopMediaStream();
+      stopVoiceRecognition();
       setVoiceStatus('denied');
     }
   };
@@ -219,7 +341,7 @@ export function ChatComposer({
     }
 
     if (voiceStatus === 'recording' || voiceStatus === 'requesting') {
-      stopMediaStream();
+      stopVoiceRecognition();
       setVoiceStatus('idle');
     }
 
@@ -331,7 +453,7 @@ export function ChatComposer({
             type="button"
             className="chat-composer__banner-action"
             onClick={() => {
-              stopMediaStream();
+              stopVoiceRecognition();
               setVoiceStatus('idle');
             }}
           >
@@ -357,7 +479,7 @@ export function ChatComposer({
             type="button"
             className="chat-composer__banner-action"
             onClick={() => {
-              stopMediaStream();
+              stopVoiceRecognition();
               setVoiceStatus('idle');
             }}
           >
@@ -418,7 +540,7 @@ export function ChatComposer({
             type="button"
             className="chat-composer__action"
             aria-label="Attach document"
-            title="Attach document (local preview)"
+            title="Attach preview (public info chat does not read private files)"
             disabled={isGenerating}
             onClick={() => fileInputRef.current?.click()}
           >

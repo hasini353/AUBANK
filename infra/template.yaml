@@ -25,6 +25,15 @@ Parameters:
   MaxOutputTokens:
     Type: Number
     Default: 512
+  BedrockGuardrailId:
+    Type: String
+    Default: ''
+  BedrockGuardrailVersion:
+    Type: String
+    Default: DRAFT
+  CorsAllowedOrigin:
+    Type: String
+    Default: '*'
   AdminTokenParamName:
     Type: String
     Default: /au-compass/admin-token
@@ -145,9 +154,12 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: !Ref EnvironmentName
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
       CorsConfiguration:
         AllowOrigins:
-          - '*'
+          - !Ref CorsAllowedOrigin
         AllowMethods:
           - GET
           - POST
@@ -172,11 +184,15 @@ Resources:
           LLM_PROVIDER: !Ref LlmProvider
           STORAGE_PROVIDER: s3
           SESSION_PROVIDER: dynamodb
+          FACTS_PROVIDER: sqlite
           S3_BUCKET_NAME: !Ref CanonicalKnowledgeBucket
           DYNAMODB_SESSIONS_TABLE: !Ref SessionsTable
           DYNAMODB_CRAWL_TABLE: !Ref CrawlJobsTable
           BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_GUARDRAIL_ID: !Ref BedrockGuardrailId
+          BEDROCK_GUARDRAIL_VERSION: !Ref BedrockGuardrailVersion
           MAX_OUTPUT_TOKENS: !Ref MaxOutputTokens
+          ADMIN_TOKEN_PARAM_NAME: !Ref AdminTokenParamName
           SQLITE_DB_PATH: /tmp/au_compass.db
           LOCAL_DATA_DIR: /tmp/store
       Policies:

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiChatResponseService,
+  getApiBaseUrl,
   type ExtendedChatQueryRequest,
 } from '../services/apiChatResponseService';
 import type { ChatResponseService } from '../services/chatResponseService';
@@ -25,24 +26,102 @@ function formatCurrentTime(): string {
   });
 }
 
+const STORAGE_KEY_CONVS_PREFIX = 'au_compass_conversations_v1_';
+const STORAGE_KEY_SAMPLES_PREFIX = 'au_compass_samples_hidden_v1_';
+
+function loadInitialConversations(userScopeKey: string): Conversation[] {
+  if (typeof window === 'undefined') {
+    return [...INITIAL_SAMPLE_CONVERSATIONS];
+  }
+  try {
+    const raw = window.localStorage.getItem(
+      `${STORAGE_KEY_CONVS_PREFIX}${userScopeKey}`,
+    );
+    if (!raw) return [...INITIAL_SAMPLE_CONVERSATIONS];
+    const parsed = JSON.parse(raw) as Conversation[];
+    if (!Array.isArray(parsed)) return [...INITIAL_SAMPLE_CONVERSATIONS];
+    return parsed.map((conv) => ({
+      ...conv,
+      messages: (conv.messages ?? []).map((msg) =>
+        msg.status === 'loading'
+          ? {
+              ...msg,
+              status: 'error' as const,
+              errorMessage: 'Previous request was interrupted. Click retry.',
+            }
+          : msg,
+      ),
+    }));
+  } catch {
+    return [...INITIAL_SAMPLE_CONVERSATIONS];
+  }
+}
+
+function loadInitialSamplesHidden(userScopeKey: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      window.localStorage.getItem(
+        `${STORAGE_KEY_SAMPLES_PREFIX}${userScopeKey}`,
+      ) === 'true'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function useConversations(
   preferredLanguage: SupportedLanguage | 'AUTO' = 'AUTO',
   requestedDate: string | null = null,
+  userScopeKey = 'guest',
   responseService: ChatResponseService & {
     generateResponse(
       request: ExtendedChatQueryRequest,
     ): ReturnType<ChatResponseService['generateResponse']>;
   } = apiChatResponseService,
 ) {
-  const [conversations, setConversations] = useState<Conversation[]>(() => [
-    ...INITIAL_SAMPLE_CONVERSATIONS,
-  ]);
+  const normalizedScope =
+    userScopeKey.trim().toLowerCase().replace(/[^a-z0-9@._-]/g, '_') || 'guest';
+
+  const [conversations, setConversations] = useState<Conversation[]>(() =>
+    loadInitialConversations(normalizedScope),
+  );
   const [activeConversationId, setActiveConversationId] = useState<
     string | null
   >(null);
-  const [samplesHidden, setSamplesHidden] = useState<boolean>(false);
+  const [samplesHidden, setSamplesHidden] = useState<boolean>(() =>
+    loadInitialSamplesHidden(normalizedScope),
+  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setConversations(loadInitialConversations(normalizedScope));
+    setSamplesHidden(loadInitialSamplesHidden(normalizedScope));
+    setActiveConversationId(null);
+  }, [normalizedScope]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        `${STORAGE_KEY_CONVS_PREFIX}${normalizedScope}`,
+        JSON.stringify(conversations),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [conversations, normalizedScope]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        `${STORAGE_KEY_SAMPLES_PREFIX}${normalizedScope}`,
+        String(samplesHidden),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [samplesHidden, normalizedScope]);
 
   useEffect(() => {
     return () => {
@@ -325,6 +404,74 @@ export function useConversations(
 
   const restoreSamples = useCallback(() => {
     setSamplesHidden(false);
+    setConversations((prev) => {
+      const existingIds = new Set(prev.map((c) => c.id));
+      const missingSamples = INITIAL_SAMPLE_CONVERSATIONS.filter(
+        (s) => !existingIds.has(s.id),
+      );
+      return missingSamples.length > 0 ? [...prev, ...missingSamples] : prev;
+    });
+  }, []);
+
+  const renameConversation = useCallback(
+    (conversationId: string, nextTitle: string) => {
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      setConversations((prev) =>
+        prev.map((conv) =>
+          conv.id === conversationId ? { ...conv, title: trimmed } : conv,
+        ),
+      );
+    },
+    [],
+  );
+
+  const deleteConversation = useCallback((conversationId: string) => {
+    setConversations((prev) => prev.filter((conv) => conv.id !== conversationId));
+    setActiveConversationId((prevId) =>
+      prevId === conversationId ? null : prevId,
+    );
+    if (typeof fetch === 'function') {
+      void fetch(
+        `${getApiBaseUrl()}/api/v1/sessions/${encodeURIComponent(conversationId)}`,
+        { method: 'DELETE' },
+      ).catch(() => {
+        // Ignore offline delete cleanup failures
+      });
+    }
+  }, []);
+
+  const togglePinConversation = useCallback((conversationId: string) => {
+    setConversations((prev) =>
+      prev.map((conv) =>
+        conv.id === conversationId
+          ? {
+              ...conv,
+              isPinned: !conv.isPinned,
+              // Pinning an archived chat restores it to the main list
+              isArchived: !conv.isPinned ? false : conv.isArchived,
+            }
+          : conv,
+      ),
+    );
+  }, []);
+
+  const toggleArchiveConversation = useCallback((conversationId: string) => {
+    setConversations((prev) =>
+      prev.map((conv) =>
+        conv.id === conversationId
+          ? {
+              ...conv,
+              isArchived: !conv.isArchived,
+              // Archiving unpins from the active top list
+              isPinned: !conv.isArchived ? false : conv.isPinned,
+            }
+          : conv,
+      ),
+    );
+    setActiveConversationId((prevId) =>
+      prevId === conversationId ? null : prevId,
+    );
   }, []);
 
   return {
@@ -340,5 +487,9 @@ export function useConversations(
     startNewChat,
     clearSamples,
     restoreSamples,
+    renameConversation,
+    deleteConversation,
+    togglePinConversation,
+    toggleArchiveConversation,
   };
 }
