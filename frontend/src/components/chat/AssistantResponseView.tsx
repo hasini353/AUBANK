@@ -296,7 +296,6 @@ export function AssistantResponseView({
                   <div className="assistant-card__source-meta">
                     <span>{cit.category}</span>
                     <span>Effective: {cit.effectiveDate}</span>
-                    <span>v{cit.version} · {cit.status}</span>
                   </div>
                 </a>
               ))}

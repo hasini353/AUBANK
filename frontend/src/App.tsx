@@ -6,7 +6,6 @@ import type { SupportedLanguage } from './types/conversation';
 
 export function App() {
   const [selectedLanguage, setSelectedLanguage] = useState<SupportedLanguage>('EN');
-  const [requestedDate, setRequestedDate] = useState<string | null>(null);
 
   const {
     conversations,
@@ -21,7 +20,7 @@ export function App() {
     startNewChat,
     clearSamples,
     restoreSamples,
-  } = useConversations(selectedLanguage, requestedDate);
+  } = useConversations(selectedLanguage);
 
   return (
     <AppShell
@@ -30,8 +29,6 @@ export function App() {
       samplesHidden={samplesHidden}
       selectedLanguage={selectedLanguage}
       onSelectLanguage={setSelectedLanguage}
-      requestedDate={requestedDate}
-      onChangeRequestedDate={setRequestedDate}
       onSelectConversation={selectConversation}
       onNewChat={startNewChat}
       onClearSamples={clearSamples}

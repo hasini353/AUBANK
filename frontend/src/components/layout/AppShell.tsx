@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import type { Conversation, SupportedLanguage } from '../../types/conversation';
 import { Navbar } from './Navbar';
 import { Sidebar } from './Sidebar';
-import { SourcesAndOpsModal } from './SourcesAndOpsModal';
 
 export interface AppShellProps {
   conversations: Conversation[];
@@ -10,8 +9,6 @@ export interface AppShellProps {
   samplesHidden: boolean;
   selectedLanguage: SupportedLanguage;
   onSelectLanguage: (lang: SupportedLanguage) => void;
-  requestedDate: string | null;
-  onChangeRequestedDate: (date: string | null) => void;
   onSelectConversation: (conversationId: string) => void;
   onNewChat: () => void;
   onClearSamples: () => void;
@@ -25,8 +22,6 @@ export function AppShell({
   samplesHidden,
   selectedLanguage,
   onSelectLanguage,
-  requestedDate,
-  onChangeRequestedDate,
   onSelectConversation,
   onNewChat,
   onClearSamples,
@@ -35,7 +30,6 @@ export function AppShell({
 }: AppShellProps) {
   const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(false);
   const [mobileOpen, setMobileOpen] = useState<boolean>(false);
-  const [opsModalOpen, setOpsModalOpen] = useState<boolean>(false);
 
   return (
     <div className="app-shell">
@@ -59,9 +53,6 @@ export function AppShell({
             <Navbar
               selectedLanguage={selectedLanguage}
               onSelectLanguage={onSelectLanguage}
-              requestedDate={requestedDate}
-              onChangeRequestedDate={onChangeRequestedDate}
-              onOpenSourcesAndOps={() => setOpsModalOpen(true)}
               onOpenMobileSidebar={() => setMobileOpen(true)}
             />
           </div>
@@ -71,11 +62,6 @@ export function AppShell({
           </main>
         </div>
       </div>
-
-      <SourcesAndOpsModal
-        open={opsModalOpen}
-        onClose={() => setOpsModalOpen(false)}
-      />
     </div>
   );
 }
